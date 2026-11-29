@@ -22,6 +22,14 @@ import java.util.Map;
 public final class WebCli {
     private WebCli() {}
 
+    public static WebAiSessionStore.DeleteStatus deleteSession(String id) {
+        synchronized (PluginConfigTool.class) {
+            WebAiSessionStore.DeleteStatus status = WebAiSessionStore.deleteSession(id);
+            if (status == WebAiSessionStore.DeleteStatus.DELETED) PluginConfigTool.cancelSessionPending(id);
+            return status;
+        }
+    }
+
     public interface StreamSink {
         void meta(Map<String, Object> data) throws IOException;
         void status(String message) throws IOException;
@@ -247,9 +255,11 @@ public final class WebCli {
         boolean resume = "/continue".equalsIgnoreCase(request.trim()) || "继续".equals(request.trim());
         ToolConversation state = WebAiSessionStore.execution(sessionId);
         if (resume && !state.canContinue()) throw new CliException("当前没有可以继续的暂停任务");
-        if (!resume && request.length() > Config.webAiContextMaxChars - 256)
-            throw new CliException("输入超过上下文预算，请缩小请求或提高 webui.ai.contextMaxChars");
-        if (!Config.isLlmConfigured()) throw new CliException("模型 API 未配置，请设置 llm.apiKey 后重载插件。");
+        LLMService llm = Config.llm;
+        if (llm == null || !llm.isConfigured()) throw new CliException("模型 API 未配置，请设置 llm.apiKey 后重载插件。");
+        int contextBudgetChars = llm.contextBudgetChars();
+        if (!resume && request.length() > contextBudgetChars - 256)
+            throw new CliException("输入超过上下文预算（" + contextBudgetChars + " 字符），请缩小请求");
         // Flush any previous unsaved state before advancing or replacing the task.
         WebAiSessionStore.checkpoint(sessionId);
         long turnId = WebAiSessionStore.beginTurn(sessionId);
@@ -287,10 +297,10 @@ public final class WebCli {
                 }
             }
         };
-        LLMService.ToolChatResult result = Config.llm.runWithTools(
+        LLMService.ToolChatResult result = llm.runWithTools(
                 PluginConfigTool.buildSystemPrompt(state.cwd), state, PluginConfigTool.toolSchemas(),
                 toolExecutor(state.cwd, sessionId, turnId, trace), listener, 0.2, 1000,
-                Config.webAiMaxIterations, Config.webAiContextMaxChars, Config.webAiRecentMessageGroups,
+                Config.webAiMaxIterations, contextBudgetChars, Config.webAiRecentMessageGroups,
                 Config.webAiSummaryMaxChars, () -> WebAiSessionStore.checkpoint(sessionId));
         if (!result.isOk()) {
             saveFailedExchange(sessionId, turnId, request, result.getError(), result.getIterations(), trace);

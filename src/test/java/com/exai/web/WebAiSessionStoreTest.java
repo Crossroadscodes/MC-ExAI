@@ -22,6 +22,86 @@ public class WebAiSessionStoreTest {
         WebAiSessionStore.appendExchange(id, turn, user, assistant);
     }
 
+    @Test public void deletionRemovesOnlyTheSelectedSessionAndAllRecoveryArtifacts() throws Exception {
+        append("one", "private request", "answer"); append("one", "second", "answer");
+        append("two", "other request", "answer");
+        byte[] other = Files.readAllBytes(file("two"));
+        for (String suffix : new String[]{".tmp", ".bak.tmp", ".corrupt"}) {
+            Files.write(file("one").resolveSibling("one.json" + suffix), "private artifact".getBytes(StandardCharsets.UTF_8));
+        }
+        assertEquals(WebAiSessionStore.DeleteStatus.DELETED, WebCli.deleteSession("one"));
+        for (String suffix : new String[]{"", ".bak", ".tmp", ".bak.tmp", ".corrupt"}) {
+            assertFalse(Files.exists(file("one").resolveSibling("one.json" + suffix)));
+        }
+        assertArrayEquals(other, Files.readAllBytes(file("two")));
+        WebAiSessionStore.useDirectory(root);
+        assertEquals(1, WebAiSessionStore.listSessions().size());
+        assertEquals("two", WebAiSessionStore.listSessions().get(0).get("id"));
+        assertEquals(WebAiSessionStore.DeleteStatus.NOT_FOUND, WebCli.deleteSession("one"));
+    }
+
+    @Test public void runningSessionCannotBeDeletedEvenByTheLockOwner() throws Exception {
+        append("one", "request", "answer");
+        assertTrue(WebAiSessionStore.acquire("one"));
+        try {
+            assertEquals(WebAiSessionStore.DeleteStatus.BUSY, WebCli.deleteSession("one"));
+            assertTrue(Files.exists(file("one")));
+            assertEquals(1, WebAiSessionStore.size("one"));
+        } finally { WebAiSessionStore.release("one"); }
+        assertEquals(WebAiSessionStore.DeleteStatus.DELETED, WebCli.deleteSession("one"));
+    }
+
+    @Test public void invalidAndMissingDeletionIdsNeverCreateConversations() {
+        for (String id : new String[]{null, "", "../escape", "one/two", " one", "one.json"}) {
+            try { WebCli.deleteSession(id); fail(); } catch (IllegalArgumentException expected) { }
+        }
+        assertEquals(WebAiSessionStore.DeleteStatus.NOT_FOUND, WebCli.deleteSession("missing"));
+        assertTrue(WebAiSessionStore.listSessions().isEmpty());
+        assertFalse(Files.exists(file("missing")));
+    }
+
+    @Test public void corruptSessionCanBeDeletedAndItsBrokenMarkerIsRemoved() throws Exception {
+        append("one", "request", "answer");
+        Files.write(file("one"), "bad".getBytes(StandardCharsets.UTF_8));
+        Files.write(AtomicJsonFile.backup(file("one")), "bad".getBytes(StandardCharsets.UTF_8));
+        WebAiSessionStore.useDirectory(root);
+        assertEquals(WebAiSessionStore.DeleteStatus.DELETED, WebCli.deleteSession("one"));
+        assertEquals(0, WebAiSessionStore.size("one"));
+        WebAiSessionStore.useDirectory(root);
+        assertTrue(WebAiSessionStore.listSessions().isEmpty());
+    }
+
+    @Test public void deletionFailureRetainsMemoryAndPrimaryUntilExplicitRetry() throws Exception {
+        append("one", "request", "answer");
+        Path obstruction = file("one").resolveSibling("one.json.tmp");
+        Files.createDirectory(obstruction);
+        Path child = obstruction.resolve("blocked"); Files.write(child, new byte[]{1});
+        try { WebCli.deleteSession("one"); fail(); } catch (IllegalStateException expected) { }
+        assertEquals(1, WebAiSessionStore.size("one"));
+        assertTrue(Files.exists(file("one")));
+        Files.delete(child); Files.delete(obstruction);
+        assertEquals(WebAiSessionStore.DeleteStatus.DELETED, WebCli.deleteSession("one"));
+    }
+
+    @Test public void deletionCancelsOnlyPendingChangesForThatConversation() throws Exception {
+        append("one", "request", "answer");
+        java.lang.reflect.Field field = PluginConfigTool.class.getDeclaredField("PENDING"); field.setAccessible(true);
+        @SuppressWarnings("unchecked") Map<String, Object> pending = (Map<String, Object>) field.get(null);
+        java.lang.reflect.Constructor<?> constructor = Class.forName("com.exai.web.PluginConfigTool$PendingChange").getDeclaredConstructor(
+                String.class, String.class, String.class, Object.class, boolean.class, boolean.class, JsonElement.class,
+                String.class, String.class, String.class, String.class, String.class, String.class, long.class);
+        constructor.setAccessible(true);
+        String removedId = "delete-test-one";
+        String keptId = "delete-test-two";
+        pending.put(removedId, constructor.newInstance(removedId, "Example/config.yml", "enabled", true, false, false, JsonNull.INSTANCE, "old", "new", "old", "new", "reason", "one", 1L));
+        pending.put(keptId, constructor.newInstance(keptId, "Example/config.yml", "enabled", true, false, false, JsonNull.INSTANCE, "old", "new", "old", "new", "reason", "two", 1L));
+        try {
+            assertEquals(WebAiSessionStore.DeleteStatus.DELETED, WebCli.deleteSession("one"));
+            assertFalse(pending.containsKey(removedId));
+            assertTrue(pending.containsKey(keptId));
+        } finally { pending.remove(removedId); pending.remove(keptId); }
+    }
+
     @Test public void fullTranscriptAndExecutionSurviveRestart() {
         char[] chars = new char[9000]; java.util.Arrays.fill(chars, 'x');
         String content = new String(chars);

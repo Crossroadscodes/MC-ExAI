@@ -22,6 +22,14 @@ final class ToolDebugLog {
 
     static synchronized void useDirectoryForTest(File root) { rootOverride = root; }
 
+    static Phase phase(String model, ToolConversation state, String stage, String checkpoint, JsonElement call) {
+        return new Phase(model, state, stage, checkpoint, call, state.iterations, state.totalIterations);
+    }
+
+    static Phase iterationPhase(String model, ToolConversation state, String stage, int iteration, long totalIterations) {
+        return new Phase(model, state, stage, null, null, iteration, totalIterations);
+    }
+
     static Call start(String model, ToolConversation state, JsonElement call, boolean recovering) {
         if (!Config.webAiDebug) return null;
         Call trace = new Call(model, state, call, recovering);
@@ -29,7 +37,7 @@ final class ToolDebugLog {
         return trace;
     }
 
-    static void taskFailed(String model, ToolConversation state, Exception error) {
+    static void taskFailed(String model, ToolConversation state, Throwable error) {
         if (!Config.webAiDebug) return;
         JsonObject event = context(model, state);
         event.addProperty("event", "task_error");
@@ -71,7 +79,10 @@ final class ToolDebugLog {
             for (Map.Entry<String, JsonElement> entry : args.entrySet()) {
                 String key = entry.getKey();
                 JsonElement value = entry.getValue();
-                if ("file".equals(key) || "path".equals(key) || "plugin".equals(key) || "directory".equals(key)) {
+                if ("action".equals(key) && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                        && value.getAsString().matches("search|read_lines|get_value")) {
+                    safe.add(key, value.deepCopy());
+                } else if ("file".equals(key) || "path".equals(key) || "plugin".equals(key) || "directory".equals(key)) {
                     if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
                         String text = value.getAsString();
                         safe.addProperty(key, text.length() > 500 ? text.substring(0, 500) + "..." : text);
@@ -85,7 +96,8 @@ final class ToolDebugLog {
                         || "limit".equals(key) || "per_file_limit".equals(key)) && value.isJsonPrimitive()
                         && value.getAsJsonPrimitive().isNumber()) {
                     safe.add(key, value.deepCopy());
-                } else if ("include_comments".equals(key) && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()) {
+                } else if (("include_comments".equals(key) || "regex".equals(key) || "case_sensitive".equals(key))
+                        && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()) {
                     safe.add(key, value.deepCopy());
                 } else safe.addProperty(key, "[redacted]");
             }
@@ -93,6 +105,74 @@ final class ToolDebugLog {
             safe.addProperty("parseError", error.getClass().getSimpleName());
         }
         return safe;
+    }
+
+    static final class Phase {
+        private final long started = System.nanoTime();
+        private long ended;
+        private final JsonObject metadata;
+
+        private Phase(String model, ToolConversation state, String stage, String checkpoint, JsonElement call,
+                      int iteration, long totalIterations) {
+            metadata = Config.webAiDebug ? context(model, state) : null;
+            if (metadata == null) return;
+            metadata.addProperty("iteration", iteration);
+            metadata.addProperty("totalIterations", totalIterations);
+            metadata.addProperty("phaseId", UUID.randomUUID().toString());
+            metadata.addProperty("stage", stage);
+            if (checkpoint != null) metadata.addProperty("checkpoint", checkpoint);
+            if (call != null) {
+                try {
+                    JsonObject object = call.getAsJsonObject();
+                    metadata.addProperty("callId", object.get("id").getAsString());
+                    metadata.addProperty("tool", object.getAsJsonObject("function").get("name").getAsString());
+                } catch (RuntimeException ignored) { }
+            }
+            write(event("phase_start"));
+        }
+
+        long elapsedMs() { return Math.max(0L, ((ended == 0L ? System.nanoTime() : ended) - started) / 1_000_000L); }
+
+        Phase number(String name, long value) {
+            if (metadata != null) metadata.addProperty(name, value);
+            return this;
+        }
+
+        Phase flag(String name, boolean value) {
+            if (metadata != null) metadata.addProperty(name, value);
+            return this;
+        }
+
+        void progress(String milestone) {
+            if (metadata == null) return;
+            JsonObject event = event("phase_progress");
+            event.addProperty("milestone", milestone);
+            write(event);
+        }
+
+        void finish(boolean ok) {
+            ended = System.nanoTime();
+            if (metadata == null) return;
+            JsonObject event = event("phase_finish");
+            event.addProperty("ok", ok);
+            write(event);
+        }
+
+        void fail(Throwable error) {
+            ended = System.nanoTime();
+            if (metadata == null) return;
+            JsonObject event = event("phase_error");
+            event.addProperty("ok", false);
+            event.addProperty("errorType", error.getClass().getSimpleName());
+            write(event);
+        }
+
+        private JsonObject event(String name) {
+            JsonObject event = metadata.deepCopy();
+            event.addProperty("event", name);
+            event.addProperty("durationMs", elapsedMs());
+            return event;
+        }
     }
 
     static final class Call {
@@ -120,8 +200,15 @@ final class ToolDebugLog {
             return event;
         }
 
-        void failed(Exception error) {
+        void failed(Throwable error) {
             metadata.addProperty("errorType", error.getClass().getSimpleName());
+        }
+
+        void abort(Throwable error) {
+            failed(error);
+            JsonObject event = event("tool_error");
+            event.addProperty("durationMs", (System.nanoTime() - started) / 1_000_000L);
+            write(event);
         }
 
         void finish(JsonObject message) {
@@ -134,7 +221,7 @@ final class ToolDebugLog {
                 event.addProperty("hasError", result.has("error"));
                 JsonElement code = result.get("error_code");
                 if (code != null && code.isJsonPrimitive() && code.getAsJsonPrimitive().isString()
-                        && code.getAsString().matches("PATH_DENIED|NOT_FOUND|INVALID_ARGUMENT|EXECUTION_ERROR|TOOL_NOT_FOUND")) {
+                        && code.getAsString().matches("PATH_DENIED|SCOPE_MISMATCH|OUTSIDE_PLUGINS|ACCESS_DENIED|NOT_FOUND|INVALID_ARGUMENT|EXECUTION_ERROR|TOOL_NOT_FOUND|INVALID_REGEX|INVALID_CURSOR|SEARCH_CHANGED|SOURCE_UNAVAILABLE")) {
                     event.add("errorCode", code);
                 }
                 for (String key : new String[]{"results", "files", "snippets", "lines", "plugins", "keys"}) {
@@ -145,10 +232,13 @@ final class ToolDebugLog {
                 if (truncated != null && truncated.isJsonPrimitive() && truncated.getAsJsonPrimitive().isBoolean()) {
                     event.add("truncated", truncated);
                 }
-                for (String key : new String[]{"scanned_files", "processed_files", "total_files", "skipped_files", "cache_hits", "matched_files", "total_matches", "next_file_offset", "next_offset"}) {
+                for (String key : new String[]{"scanned_files", "processed_files", "total_files", "skipped_files", "cache_hits", "matched_files", "total_matches", "next_file_offset", "next_offset", "scanned_bytes", "candidate_files", "parsed_files", "redaction_bytes", "duration_ms"}) {
                     JsonElement value = result.get(key);
                     if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) event.add(key, value);
                 }
+                JsonElement pause = result.get("pause_reason");
+                if (pause != null && pause.isJsonPrimitive() && pause.getAsJsonPrimitive().isString()
+                        && pause.getAsString().matches("exhausted|result_limit|file_budget|byte_budget")) event.add("pause_reason", pause);
                 for (String key : new String[]{"scan_complete", "results_complete", "complete"}) {
                     JsonElement value = result.get(key);
                     if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()) event.add(key, value);

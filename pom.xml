@@ -21,12 +21,53 @@
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.7.0</version>
+        <executions>
+          <execution>
+            <id>markdown-browser-bundle</id>
+            <phase>generate-resources</phase>
+            <goals><goal>unpack</goal></goals>
+            <configuration>
+              <artifactItems>
+                <artifactItem>
+                  <groupId>org.webjars.npm</groupId>
+                  <artifactId>markdown-it</artifactId>
+                  <version>15.0.3</version>
+                  <outputDirectory>${project.build.outputDirectory}/web/vendor/markdown-it</outputDirectory>
+                  <includes>**/markdown-it.umd.min.js,**/LICENSE</includes>
+                  <fileMappers>
+                    <org.codehaus.plexus.components.io.filemappers.FlattenFileMapper/>
+                  </fileMappers>
+                </artifactItem>
+              </artifactItems>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
         <version>3.8.1</version>
         <configuration>
           <source>${java.version}</source>
           <target>${java.version}</target>
         </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <version>3.2.5</version>
+        <configuration>
+          <systemPropertyVariables>
+            <exai.test.jar>${project.build.directory}/${project.build.finalName}.jar</exai.test.jar>
+          </systemPropertyVariables>
+        </configuration>
+        <executions>
+          <execution>
+            <goals><goal>integration-test</goal><goal>verify</goal></goals>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -67,6 +108,14 @@
               </filters>
               <relocations>
                 <relocation>
+                  <pattern>org.snakeyaml.engine.v2</pattern>
+                  <shadedPattern>com.exai.shaded.yaml</shadedPattern>
+                </relocation>
+                <relocation>
+                  <pattern>com.google.re2j</pattern>
+                  <shadedPattern>com.exai.shaded.re2j</shadedPattern>
+                </relocation>
+                <relocation>
                   <pattern>com.zaxxer.hikari</pattern>
                   <shadedPattern>com.exai.shaded.hikari</shadedPattern>
                 </relocation>
@@ -96,6 +145,16 @@
   </repositories>
 
   <dependencies>
+      <dependency>
+          <groupId>org.snakeyaml</groupId>
+          <artifactId>snakeyaml-engine</artifactId>
+          <version>2.10</version>
+      </dependency>
+      <dependency>
+          <groupId>com.google.re2j</groupId>
+          <artifactId>re2j</artifactId>
+          <version>1.8</version>
+      </dependency>
       <dependency>
           <groupId>junit</groupId>
           <artifactId>junit</artifactId>

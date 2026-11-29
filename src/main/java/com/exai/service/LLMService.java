@@ -11,10 +11,13 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 public class LLMService {
+    private static final int DEFAULT_CONTEXT_BUDGET_CHARS = 100_000;
+
     private final String apiKey;
     private final String baseUrl;
     private final String model;
     private final double answerTemperature;
+    private volatile int contextWindowTokens;
 
     public LLMService(String apiKey, String baseUrl, String model, double answerTemperature) {
         this.apiKey = apiKey;
@@ -34,6 +37,18 @@ public class LLMService {
                 && !key.contains("填你自己的");
     }
 
+    public JsonObject lookupContextWindow() throws IOException {
+        JsonObject metadata = ModelContextWindow.lookup(baseUrl, apiKey, model);
+        JsonElement window = metadata.get("contextWindowTokens");
+        contextWindowTokens = window == null ? 0 : window.getAsInt();
+        return metadata;
+    }
+
+    public int contextBudgetChars() {
+        int window = contextWindowTokens;
+        return window > 0 ? Math.max(1, (int) (window * 4L / 5)) : DEFAULT_CONTEXT_BUDGET_CHARS;
+    }
+
     private static boolean hasText(String value) {
         return value != null && !value.trim().isEmpty();
     }
@@ -50,6 +65,7 @@ public class LLMService {
         void onStatus(String message) throws IOException;
         void onToolCallStarted(String name) throws IOException;
         void onToolCallFinished(String name, JsonObject result) throws IOException;
+        default void onModelResponse(boolean hasOutput) { }
     }
 
     /** 带工具调用的对话结果。 */
@@ -136,7 +152,7 @@ public class LLMService {
         appendSafeHistory(state.messages, historyMessages);
         state.addText("user", userPrompt == null ? "" : userPrompt);
         return runWithTools(systemPrompt, state, tools, executor, null, temperature, maxTokens,
-                maxIterations, 24000, 8, 4000, () -> {});
+                maxIterations, contextBudgetChars(), 8, 4000, () -> {});
     }
 
     public ToolChatResult completeWithToolsStreaming(String systemPrompt,
@@ -152,7 +168,7 @@ public class LLMService {
         appendSafeHistory(state.messages, historyMessages);
         state.addText("user", userPrompt == null ? "" : userPrompt);
         return runWithTools(systemPrompt, state, tools, executor, listener, temperature, maxTokens,
-                maxIterations, 24000, 8, 4000, () -> {});
+                maxIterations, contextBudgetChars(), 8, 4000, () -> {});
     }
 
     public interface Checkpoint { void save(); }
@@ -167,19 +183,18 @@ public class LLMService {
         state.reason = "";
         state.iterations = 0;
         try {
-            checkpoint.save();
+            saveCheckpoint(state, checkpoint, listener, "task_start", null);
             finishPendingTools(state, executor, listener, checkpoint);
             if (!state.pendingInput.isEmpty()) {
                 state.addText("user", state.pendingInput);
                 state.pendingInput = "";
-                checkpoint.save();
+                saveCheckpoint(state, checkpoint, listener, "pending_input", null);
             }
             for (int i = 1; i <= limit; i++) {
-                JsonArray messages = ConversationContext.prepare(state, systemPrompt, contextChars,
-                        recentGroups, summaryChars, prompt -> complete(prompt, 0.0, Math.max(512, summaryChars)));
+                JsonArray messages = prepareContext(state, systemPrompt, contextChars, recentGroups, summaryChars, listener, i);
                 state.iterations = i;
                 state.totalIterations++;
-                checkpoint.save();
+                saveCheckpoint(state, checkpoint, listener, "before_model", null);
                 JsonObject body = new JsonObject();
                 body.addProperty("model", model);
                 body.addProperty("temperature", temperature);
@@ -189,7 +204,7 @@ public class LLMService {
                     body.add("tools", tools);
                     body.addProperty("tool_choice", "auto");
                 }
-                JsonObject msg = requestToolMessage(body, listener);
+                JsonObject msg = timedModelRequest(body, state, listener);
                 if (msg == null) throw new IOException("模型响应中没有 message");
                 if (!msg.has("role")) msg.addProperty("role", "assistant");
                 JsonArray calls = getToolCalls(msg);
@@ -205,26 +220,142 @@ public class LLMService {
                 if ((calls == null || calls.size() == 0) && (content == null || content.trim().isEmpty()))
                     throw new IOException("模型未返回内容");
                 state.add(msg);
-                checkpoint.save();
+                saveCheckpoint(state, checkpoint, listener, "model_response", null);
                 if (calls != null && calls.size() > 0) {
                     finishPendingTools(state, executor, listener, checkpoint);
                     continue;
                 }
                 state.status = "COMPLETED";
-                checkpoint.save();
+                saveCheckpoint(state, checkpoint, listener, "task_complete", null);
                 return new ToolChatResult(true, content.trim(), null, i);
             }
             state.status = "PAUSED";
             state.reason = "已达到本次 " + limit + " 轮模型调用上限，进度已保存。点击继续或输入 /continue 可接着执行。";
-            checkpoint.save();
+            saveCheckpoint(state, checkpoint, listener, "task_pause", null);
             return ToolChatResult.paused(state.reason, state.iterations);
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
             state.status = "FAILED";
             ToolDebugLog.taskFailed(model, state, e);
-            state.reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            try { checkpoint.save(); } catch (Exception saveError) { state.reason = saveError.getMessage(); }
+            if (e instanceof LinkageError) {
+                java.util.logging.Logger.getLogger(LLMService.class.getName())
+                        .log(java.util.logging.Level.SEVERE, "Agent runtime dependency failure", e);
+                state.reason = "插件运行依赖缺失或冲突（" + e.getClass().getSimpleName() + "），请查看服务端日志并重新部署完整插件 JAR";
+            } else state.reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            try { saveCheckpoint(state, checkpoint, null, "task_failure", null); }
+            catch (Exception saveError) { state.reason = saveError.getMessage(); }
             return new ToolChatResult(false, null, state.reason, state.iterations);
         }
+    }
+
+    private void saveCheckpoint(ToolConversation state, Checkpoint checkpoint, ToolStreamListener listener,
+                                String reason, JsonElement call) throws IOException {
+        ToolDebugLog.Phase phase = ToolDebugLog.phase(model, state, "checkpoint", reason, call);
+        try {
+            status(listener, "tool_result".equals(reason) ? "正在保存工具结果与会话进度" : "正在保存会话进度");
+            checkpoint.save();
+        } catch (IOException | RuntimeException | LinkageError error) {
+            phase.fail(error);
+            throw error;
+        }
+        phase.finish(true);
+        status(listener, "会话进度已保存（" + phase.elapsedMs() + " ms）");
+    }
+
+    private JsonArray prepareContext(ToolConversation state, String system, int maxChars, int recentGroups,
+                                     int summaryChars, ToolStreamListener listener, int iteration) throws IOException {
+        long totalIterations = state.totalIterations + 1L;
+        ToolDebugLog.Phase phase = ToolDebugLog.iterationPhase(model, state, "context_prepare", iteration, totalIterations)
+                .number("contextBudgetChars", maxChars);
+        int summaries = state.summaryCalls;
+        JsonArray messages;
+        try {
+            status(listener, "正在整理模型上下文");
+            messages = ConversationContext.prepare(state, system, maxChars, recentGroups, summaryChars,
+                    prompt -> summarizeContext(prompt, state, listener, summaryChars, iteration, totalIterations));
+            phase.number("messageCount", messages.size()).number("contextChars", messages.toString().length())
+                    .number("summaryCalls", state.summaryCalls - summaries);
+        } catch (IOException | RuntimeException | LinkageError error) {
+            phase.fail(error);
+            throw error;
+        }
+        phase.finish(true);
+        status(listener, "上下文整理完成（" + phase.elapsedMs() + " ms）");
+        return messages;
+    }
+
+    private String summarizeContext(String prompt, ToolConversation state, ToolStreamListener listener,
+                                    int summaryChars, int iteration, long totalIterations) {
+        ToolDebugLog.Phase phase = ToolDebugLog.iterationPhase(model, state, "context_summary", iteration, totalIterations);
+        phase.number("inputChars", prompt.length());
+        String result;
+        try {
+            status(listener, "正在调用模型压缩历史上下文");
+            result = complete(prompt, 0.0, Math.max(512, summaryChars));
+        } catch (IOException error) {
+            phase.fail(error);
+            throw new java.io.UncheckedIOException(error);
+        } catch (RuntimeException | LinkageError error) {
+            phase.fail(error);
+            throw error;
+        }
+        boolean ok = result != null && !result.trim().isEmpty();
+        phase.number("outputChars", result == null ? 0 : result.length());
+        phase.finish(ok);
+        try { status(listener, (ok ? "历史摘要完成" : "历史摘要未生成，将使用安全片段") + "（" + phase.elapsedMs() + " ms）"); }
+        catch (IOException error) { throw new java.io.UncheckedIOException(error); }
+        return result;
+    }
+
+    private JsonObject timedModelRequest(JsonObject body, ToolConversation state, ToolStreamListener listener) throws IOException {
+        ToolDebugLog.Phase phase = ToolDebugLog.phase(model, state, "model_request", null, null).flag("streaming", listener != null);
+        RequestTiming timing = listener == null ? null : new RequestTiming(listener, phase);
+        JsonObject message;
+        try {
+            status(listener, "等待模型响应（第 " + state.iterations + " 轮）");
+            message = requestToolMessage(body, timing);
+            JsonArray calls = message == null ? null : getToolCalls(message);
+            phase.number("toolCallCount", calls == null ? 0 : calls.size());
+        } catch (IOException | RuntimeException | LinkageError error) {
+            phase.fail(error);
+            throw error;
+        }
+        phase.finish(message != null);
+        status(listener, "模型响应完成（" + phase.elapsedMs() + " ms）");
+        return message;
+    }
+
+    private static void status(ToolStreamListener listener, String message) throws IOException {
+        if (listener != null) listener.onStatus(message);
+    }
+
+    private static final class RequestTiming implements ToolStreamListener {
+        private final ToolStreamListener delegate;
+        private final ToolDebugLog.Phase phase;
+        private boolean response;
+        private boolean output;
+
+        RequestTiming(ToolStreamListener delegate, ToolDebugLog.Phase phase) { this.delegate = delegate; this.phase = phase; }
+
+        @Override public void onModelResponse(boolean hasOutput) {
+            if (!response) {
+                response = true;
+                phase.number("firstResponseMs", phase.elapsedMs());
+                phase.progress("first_response");
+            }
+            if (hasOutput && !output) {
+                output = true;
+                phase.number("firstOutputMs", phase.elapsedMs());
+                phase.progress("first_output");
+            }
+            delegate.onModelResponse(hasOutput);
+        }
+        @Override public void onContentDelta(String text) throws IOException {
+            if (text != null && !text.isEmpty()) onModelResponse(true);
+            delegate.onContentDelta(text);
+        }
+        @Override public void onStatus(String text) throws IOException { delegate.onStatus(text); }
+        @Override public void onToolCallStarted(String name) throws IOException { delegate.onToolCallStarted(name); }
+        @Override public void onToolCallFinished(String name, JsonObject result) throws IOException { delegate.onToolCallFinished(name, result); }
     }
 
     /** Transport seam used by deterministic tests. No partial streaming calls are executable. */
@@ -285,7 +416,7 @@ public class LLMService {
             String name = toolName(call);
             boolean uncertain = state.startedCalls.contains(id);
             if (!uncertain) state.startedCalls.add(id);
-            checkpoint.save();
+            saveCheckpoint(state, checkpoint, listener, "tool_start", call);
             ToolDebugLog.Call debug = ToolDebugLog.start(model, state, call, uncertain);
             if (listener != null) listener.onToolCallStarted(name == null ? "unknown" : name);
             JsonObject result;
@@ -300,11 +431,17 @@ public class LLMService {
                 }
                 result = toolMessage(id, recovered == null
                         ? errorJson("上次调用执行结果未知，禁止直接重放。请核查当前配置和确认项，再决定是否生成新预览。") : recovered);
-            } else result = runToolCall(executor, call, debug);
+            } else {
+                try { result = runToolCall(executor, call, debug); }
+                catch (LinkageError error) {
+                    if (debug != null) debug.abort(error);
+                    throw error;
+                }
+            }
             if (debug != null) debug.finish(result);
             state.add(result);
             state.startedCalls.remove(id);
-            checkpoint.save();
+            saveCheckpoint(state, checkpoint, listener, "tool_result", call);
             if (listener != null) listener.onToolCallFinished(name == null ? "unknown" : name, parseToolResult(result));
         }
     }
@@ -313,7 +450,8 @@ public class LLMService {
         return "list_plugin_yaml".equals(name) || "list_yaml_keys".equals(name) || "get_yaml_value".equals(name)
                 || "search_yaml_keys".equals(name) || "list_plugins".equals(name) || "search_plugins".equals(name)
                 || "get_plugin_metadata".equals(name) || "find_plugin_files".equals(name)
-                || "search_yaml_values".equals(name) || "read_yaml_snippet".equals(name);
+                || "search_yaml_values".equals(name) || "read_yaml_snippet".equals(name)
+                || "search_config".equals(name) || "search_file_content".equals(name) || "read_yaml_lines".equals(name);
     }
 
     /** Close incomplete groups before a new user request or control-event message is appended. */
@@ -542,6 +680,7 @@ public class LLMService {
 
         @Override
         public void onData(JsonObject data) throws IOException {
+            if (listener != null) listener.onModelResponse(false);
             if (data == null || !data.has("choices")) {
                 return;
             }
@@ -557,6 +696,11 @@ public class LLMService {
             }
             JsonObject delta = choice.getAsJsonObject("delta");
             String text = str(delta, "content");
+            String reasoning = str(delta, "reasoning_content");
+            if (listener != null && ((text != null && !text.isEmpty()) || (reasoning != null && !reasoning.isEmpty())
+                    || (delta.has("tool_calls") && delta.get("tool_calls").isJsonArray() && delta.getAsJsonArray("tool_calls").size() > 0))) {
+                listener.onModelResponse(true);
+            }
             if (text != null && !text.isEmpty()) {
                 content.append(text);
                 if (listener != null) {

@@ -11,6 +11,10 @@ import com.sun.net.httpserver.HttpPrincipal;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.Before;
+import org.junit.After;
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -24,13 +28,16 @@ import static org.junit.Assert.*;
 
 /** Exercises the real handlers and authentication wrapper with an in-memory HTTP exchange. */
 public class WebServerToolApiTest {
+    @Rule public TemporaryFolder temp = new TemporaryFolder();
+    @Before public void setupStore() { WebAiSessionStore.useDirectory(temp.getRoot()); }
+    @After public void restoreStore() { WebAiSessionStore.useDirectory(null); }
     private static String token;
     private static final String[] PATHS = {
-            "/api/tools", "/api/tools/execute", "/api/tools/confirm", "/api/tools/cancel"
+            "/api/tools", "/api/tools/execute", "/api/tools/confirm", "/api/tools/cancel", "/api/cli/session/delete"
     };
     private static final HttpHandler[] HANDLERS = {
             WebServer::handleTools, WebServer::handleToolExecute,
-            WebServer::handleToolConfirm, WebServer::handleToolCancel
+            WebServer::handleToolConfirm, WebServer::handleToolCancel, WebServer::handleCliSessionDelete
     };
 
     @BeforeClass
@@ -74,7 +81,7 @@ public class WebServerToolApiTest {
         assertEquals(PluginConfigTool.toolSchemas(), result.getAsJsonArray("tools"));
         assertEquals(PluginConfigTool.toolNames().size(), result.getAsJsonArray("tools").size());
         result.getAsJsonArray("tools").remove(0);
-        assertEquals(12, assertResponse(call(0, "GET", ""), 200).getAsJsonArray("tools").size());
+        assertEquals(7, assertResponse(call(0, "GET", ""), 200).getAsJsonArray("tools").size());
     }
 
     @Test
@@ -159,6 +166,30 @@ public class WebServerToolApiTest {
         exchange.requestHeaders.set("Origin", "https://127.0.0.1:8080");
         WebServer.protectedHandler(HANDLERS[1]).handle(exchange);
         assertResponse(exchange, 200);
+    }
+
+    @Test public void sessionDeletionValidatesBodyAndIdWithoutEchoingInput() throws Exception {
+        for (String body : new String[]{"", "null", "[]", "{}", "{", "{} {}", "{\"id\":null}",
+                "{\"id\":1}", "{\"id\":true}", "{\"id\":{}}", "{\"id\":\"\"}", "{\"id\":\"../private-path\"}"}) {
+            JsonObject result = assertResponse(call(4, "POST", body), 400);
+            assertFalse(result.toString().contains("private-path"));
+        }
+        assertResponse(call(4, "POST", "{\"id\":\"missing\"}"), 404);
+        assertTrue(WebAiSessionStore.listSessions().isEmpty());
+    }
+
+    @Test public void sessionDeletionRejectsBusyRequestsAndThenDeletesTheTranscript() throws Exception {
+        long turn = WebAiSessionStore.beginTurn("one");
+        WebAiSessionStore.appendExchange("one", turn, "request", "answer");
+        assertTrue(WebAiSessionStore.acquire("one"));
+        try { assertResponse(call(4, "POST", "{\"id\":\"one\"}"), 409); }
+        finally { WebAiSessionStore.release("one"); }
+        JsonObject result = assertResponse(call(4, "POST", "{\"id\":\"one\"}"), 200);
+        assertTrue(result.get("deleted").getAsBoolean());
+        assertEquals("one", result.get("id").getAsString());
+        WebAiSessionStore.useDirectory(temp.getRoot());
+        assertTrue(WebAiSessionStore.listSessions().isEmpty());
+        assertResponse(call(4, "POST", "{\"id\":\"one\"}"), 404);
     }
 
     private static Exchange call(int endpoint, String method, String body) throws Exception {

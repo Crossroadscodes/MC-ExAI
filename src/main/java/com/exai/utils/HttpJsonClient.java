@@ -1,9 +1,12 @@
 package com.exai.utils;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -15,6 +18,8 @@ import java.nio.charset.StandardCharsets;
 public final class HttpJsonClient {
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 60_000;
+    private static final int METADATA_TIMEOUT_MS = 5_000;
+    private static final int MAX_METADATA_BYTES = 4 * 1024 * 1024;
 
     private HttpJsonClient() {}
 
@@ -24,6 +29,59 @@ public final class HttpJsonClient {
     }
 
     public interface ResponseObserver { void onResponse(JsonObject data); }
+
+    public static final class HttpStatusException extends IOException {
+        private final int status;
+
+        private HttpStatusException(int status) {
+            super("HTTP " + status);
+            this.status = status;
+        }
+
+        public int getStatus() {
+            return status;
+        }
+    }
+
+    public static JsonObject getJson(String url, String bearerToken) throws IOException {
+        URL endpoint = new URL(url);
+        if (!("http".equals(endpoint.getProtocol()) || "https".equals(endpoint.getProtocol()))) {
+            throw new IOException("Expected an HTTP or HTTPS endpoint");
+        }
+        HttpURLConnection conn = (HttpURLConnection) endpoint.openConnection();
+        try {
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(METADATA_TIMEOUT_MS);
+            conn.setReadTimeout(METADATA_TIMEOUT_MS);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + bearerToken);
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new HttpStatusException(status);
+            }
+            try (InputStream stream = conn.getInputStream()) {
+                ByteArrayOutputStream body = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int bytes;
+                while ((bytes = stream.read(buffer)) != -1) {
+                    if (body.size() + bytes > MAX_METADATA_BYTES) {
+                        throw new IOException("Model catalog is too large");
+                    }
+                    body.write(buffer, 0, bytes);
+                }
+                JsonElement parsed = JsonParser.parseString(body.toString(StandardCharsets.UTF_8.name()));
+                if (!parsed.isJsonObject()) {
+                    throw new IOException("Expected a JSON object");
+                }
+                return parsed.getAsJsonObject();
+            }
+        } catch (JsonParseException e) {
+            throw new IOException("Invalid JSON response", e);
+        } finally {
+            conn.disconnect();
+        }
+    }
 
     public static JsonObject postJson(String url, String bearerToken, JsonObject body) throws IOException {
         HttpURLConnection conn = openPost(url, bearerToken, "application/json");

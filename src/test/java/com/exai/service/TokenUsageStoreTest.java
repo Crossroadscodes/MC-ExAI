@@ -2,6 +2,7 @@ package com.exai.service;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonStreamParser;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
 import org.junit.Before;
@@ -24,16 +25,23 @@ public class TokenUsageStoreTest {
 
     @Before public void setup() {
         root = temp.getRoot();
-        TokenUsageStore.useFileForTest(new File(root, "data/token-usage.json"));
+        TokenUsageStore.useDirectoryForTest(root);
     }
 
-    @After public void teardown() { TokenUsageStore.useFileForTest(null); }
+    @After public void teardown() { TokenUsageStore.useDirectoryForTest(null); }
 
     private List<String> events() throws IOException {
-        File[] logs = new File(root, "logs").listFiles();
+        return events(new File(root, "logs/token-usage-unknown"));
+    }
+
+    private List<String> events(File directory) throws IOException {
+        File[] logs = directory.listFiles((parent, name) -> name.endsWith(".log"));
         assertNotNull(logs);
         assertEquals(1, logs.length);
-        return Files.readAllLines(logs[0].toPath(), StandardCharsets.UTF_8);
+        List<String> result = new java.util.ArrayList<>();
+        JsonStreamParser parser = new JsonStreamParser(new String(Files.readAllBytes(logs[0].toPath()), StandardCharsets.UTF_8));
+        while (parser.hasNext()) result.add(parser.next().toString());
+        return result;
     }
 
     @Test public void missingUsageAndMissingTotalHaveSeparateReasons() throws Exception {
@@ -88,7 +96,93 @@ public class TokenUsageStoreTest {
         Files.write(new File(root, "logs").toPath(), new byte[]{1});
         TokenUsageStore.record("test", null);
         assertEquals(1L, TokenUsageStore.recent(1).get(0).get("unknownCalls"));
-        assertTrue(new File(root, "data/token-usage.json").isFile());
+        assertTrue(new File(root, "data/token-usage/summary.json").isFile());
+    }
+
+    @Test public void summaryUsesReadableDailyTotalsAndModelNamesAndSurvivesReload() throws Exception {
+        JsonObject usage = new JsonObject();
+        usage.addProperty("prompt_tokens", 3_000_000_000L);
+        usage.addProperty("completion_tokens", 2L);
+        usage.addProperty("total_tokens", 3_000_000_002L);
+        TokenUsageStore.record("test", usage);
+        File summary = new File(root, "data/token-usage/summary.json");
+        String text = new String(Files.readAllBytes(summary.toPath()), StandardCharsets.UTF_8);
+        assertTrue(text.contains("\n  \"formatVersion\""));
+        JsonObject data = JsonParser.parseString(text).getAsJsonObject();
+        JsonObject day = data.getAsJsonObject("days").entrySet().iterator().next().getValue().getAsJsonObject();
+        assertEquals(3_000_000_002L, day.getAsJsonObject("totals").get("totalTokens").getAsLong());
+        assertEquals(day.getAsJsonObject("totals"), day.getAsJsonObject("models").getAsJsonObject("test"));
+        TokenUsageStore.useDirectoryForTest(root);
+        assertEquals(3_000_000_002L, TokenUsageStore.recent(1).get(0).get("totalTokens"));
+        assertFalse(new File(root, "data/token-usage.json").exists());
+        assertFalse(new File(root, "logs").exists());
+    }
+
+    @Test public void unknownDiagnosticsUseIndentedBlocksWithReadableReasons() throws Exception {
+        TokenUsageStore.record("test", null);
+        TokenUsageStore.record("test", null);
+        File[] logs = new File(root, "logs/token-usage-unknown").listFiles();
+        assertNotNull(logs); assertEquals(1, logs.length);
+        String raw = new String(Files.readAllBytes(logs[0].toPath()), StandardCharsets.UTF_8);
+        assertTrue(logs[0].getName().endsWith(".log"));
+        assertTrue(raw.contains("\n  \"timestamp\""));
+        assertTrue(raw.contains("}\n\n{\n"));
+        assertTrue(raw.contains("接口未返回"));
+        assertEquals(2, events().size());
+    }
+
+    @Test public void legacySummaryMigratesWithoutLosingLargeCountsOrDoubleCounting() throws Exception {
+        File legacy = new File(root, "data/token-usage.json");
+        Files.createDirectories(legacy.toPath().getParent());
+        byte[] original = "{\"days\":{\"2026-11-26\":{\"legacy\":{\"calls\":3,\"unknown\":1,\"prompt\":3000000000,\"completion\":20,\"total\":3000000020}}}}".getBytes(StandardCharsets.UTF_8);
+        Files.write(legacy.toPath(), original);
+        assertEquals(3_000_000_020L, TokenUsageStore.recent(30).get(0).get("totalTokens"));
+        assertTrue(new File(root, "data/token-usage/summary.json").isFile());
+        assertFalse(legacy.exists());
+        assertArrayEquals(original, Files.readAllBytes(new File(root, "data/token-usage/legacy/token-usage.json").toPath()));
+        TokenUsageStore.useDirectoryForTest(root);
+        assertEquals(3L, TokenUsageStore.recent(30).get(0).get("calls"));
+        assertEquals(1L, TokenUsageStore.recent(30).get(0).get("unknownCalls"));
+    }
+
+    @Test public void existingNewSummaryTakesPrecedenceOverUnrelatedOldData() throws Exception {
+        TokenUsageStore.record("test", null);
+        Files.write(new File(root, "data/token-usage.json").toPath(), "{\"days\":{\"2020-01-01\":{}}}".getBytes(StandardCharsets.UTF_8));
+        TokenUsageStore.useDirectoryForTest(root);
+        assertEquals(1, TokenUsageStore.recent(30).size());
+        assertEquals(1L, TokenUsageStore.recent(30).get(0).get("calls"));
+    }
+
+    @Test public void oldJsonlDiagnosticsAreReformattedAndRawFilesArchivedOnce() throws Exception {
+        File legacy = new File(root, "logs/token-usage-2026-11-26.jsonl");
+        Files.createDirectories(legacy.toPath().getParent());
+        byte[] original = ("{\"model\":\"test\",\"reason\":\"missing_usage\"}\n"
+                + "{\"model\":\"test\",\"reason\":\"request_failed\",\"httpStatus\":401}\n").getBytes(StandardCharsets.UTF_8);
+        Files.write(legacy.toPath(), original);
+        File unrelated = new File(root, "logs/server.log"); Files.write(unrelated.toPath(), new byte[]{1});
+        assertTrue(TokenUsageStore.recent(1).isEmpty());
+        assertFalse(legacy.exists());
+        File converted = new File(root, "logs/token-usage-unknown/legacy");
+        assertEquals(2, events(converted).size());
+        assertTrue(events(converted).get(0).contains("接口未返回"));
+        assertArrayEquals(original, Files.readAllBytes(new File(converted, "raw/" + legacy.getName()).toPath()));
+        assertTrue(unrelated.isFile());
+        TokenUsageStore.useDirectoryForTest(root);
+        TokenUsageStore.recent(1);
+        assertEquals(2, events(converted).size());
+        TokenUsageStore.record("test", null);
+        assertEquals(1, events().size());
+    }
+
+    @Test public void malformedOldDiagnosticsRemainUntouchedForRecovery() throws Exception {
+        File legacy = new File(root, "logs/token-usage-2026-11-26.jsonl");
+        Files.createDirectories(legacy.toPath().getParent());
+        Files.write(legacy.toPath(), "{\"reason\":\"missing_usage\"}\nbad-json\n".getBytes(StandardCharsets.UTF_8));
+        TokenUsageStore.recent(1);
+        assertTrue(legacy.isFile());
+        assertFalse(new File(root, "logs/token-usage-unknown/legacy/token-usage-2026-11-26.log").exists());
+        TokenUsageStore.record("test", null);
+        assertEquals(1L, TokenUsageStore.recent(1).get(0).get("calls"));
     }
 
     @Test public void nonStreamingResponseLogsMissingUsageWithoutContent() throws Exception {

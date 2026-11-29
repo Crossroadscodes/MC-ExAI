@@ -16,12 +16,14 @@ import com.exai.command.Commands;
 import com.exai.storage.MysqlStorage;
 import com.exai.storage.YamlStorage;
 import com.exai.web.WebServer;
+import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class Config {
@@ -68,7 +70,7 @@ public class Config {
     // 玩家书本提交的 AI 初审
     public static boolean playerSubmitReviewEnabled;
     // 文档导入
-    public static LLMService llm;
+    public static volatile LLMService llm;
     public static int documentImportChunkSize;
     public static int documentImportMaxTokens;
     public static double documentImportTemperature;
@@ -78,7 +80,6 @@ public class Config {
     // 网页管理服务
     public static int webAiMaxIterations = 20;
     public static volatile boolean webAiDebug = false;
-    public static int webAiContextMaxChars = 24000;
     public static int webAiRecentMessageGroups = 8;
     public static int webAiSummaryMaxChars = 4000;
     public static boolean webuiEnabled;
@@ -178,7 +179,6 @@ public class Config {
             assistantName = config.getString("assistant.name", "ExAI");
             webAiMaxIterations = Math.max(1, config.getInt("webui.ai.maxIterations", 20));
             webAiDebug = config.getBoolean("webui.ai.debug", false);
-            webAiContextMaxChars = Math.max(4000, config.getInt("webui.ai.contextMaxChars", 24000));
             webAiRecentMessageGroups = Math.max(1, config.getInt("webui.ai.recentMessageGroups", 8));
             webAiSummaryMaxChars = Math.max(256, config.getInt("webui.ai.summaryMaxChars", 4000));
             webuiEnabled = config.getBoolean("webui.enabled", false);
@@ -198,7 +198,8 @@ public class Config {
             evaluationResultRetention = Math.max(1,
                     config.getInt("evaluation.resultRetention", 20));
             // 知识 ID 自动补齐会在异步知识库初始化中使用 LLM，必须先完成服务构造。
-            llm = new LLMService(apiKey, llmBaseUrl, llmModel, llmTemperature);
+            LLMService activeLlm = new LLMService(apiKey, llmBaseUrl, llmModel, llmTemperature);
+            llm = activeLlm;
             DashScopeEmbedding embeddingService = new DashScopeEmbedding(
                     embeddingApiKey, embeddingBaseUrl, embeddingModel, embeddingDimensions);
             VectorStore vectorStore = new VectorStore(embeddingService);
@@ -218,6 +219,15 @@ public class Config {
             reviewer = new KnowledgeReviewService(llm);
             PlayerListener.registerIfNeeded(ExAI.getInstance());
             WebServer.apply();
+            if (webuiEnabled && activeLlm.isConfigured()) {
+                Bukkit.getScheduler().runTaskAsynchronously(ExAI.getInstance(), () -> {
+                    try {
+                        activeLlm.lookupContextWindow();
+                    } catch (IOException ignored) {
+                        // Keep the default character budget if the model catalog is unavailable.
+                    }
+                });
+            }
             ExAI.getInstance().getLogger().info(Lang.get("log.enable-success"));
         } catch (Exception e) {
             ExAI.getInstance().getLogger().info(Lang.get("log.enable-fail"));

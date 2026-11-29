@@ -21,11 +21,10 @@ storage-data:
 # 使用控制台或 OP 执行 /exai webpasswd <username> <password> 生成密码哈希；不要在公开聊天中输入密码。
 # 修改 enabled / host / port 后执行 /exai reload(或在网页里保存) 即可生效，无需重启服务器。
 webui:
-  # 网页 AI 任务记忆：每次运行的轮数、上下文字符预算及自动摘要设置。
+  # 网页 AI 任务记忆：每次运行的轮数及自动摘要设置。
   ai:
     debug: false
     maxIterations: 20
-    contextMaxChars: 24000
     recentMessageGroups: 8
     summaryMaxChars: 4000
   enabled: false

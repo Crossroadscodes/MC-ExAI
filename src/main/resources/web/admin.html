@@ -27,6 +27,8 @@
   input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
   .pw-wrap { display:flex; gap:8px; align-items:center; }
   .pw-wrap input { flex:1; }
+  .model-context-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .model-context-status { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
   .btn { background:var(--accent); color:#fff; border:none; border-radius:6px; padding:9px 18px; font-size:14px; cursor:pointer; }
   .btn:disabled { opacity:.6; cursor:default; }
   .btn.ghost { background:transparent; border:1px solid var(--line); color:var(--fg); padding:6px 12px; font-size:12px; }
@@ -68,8 +70,13 @@
     .cli-sidebar-head { display:flex; align-items:center; justify-content:space-between; padding:14px; border-bottom:1px solid #303949; font-size:13px; font-weight:600; }
     .cli-new-session { padding:4px 8px; font-size:12px; }
     .cli-sessions { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:8px; }
-    .cli-session { display:block; width:100%; border:0; border-radius:9px; padding:10px; margin:0 0 5px; background:transparent; color:#dce5f1; text-align:left; cursor:pointer; }
-    .cli-session:hover, .cli-session.active { background:#26344a; }
+    .cli-session-row { display:flex; align-items:center; gap:3px; margin:0 0 5px; border-radius:9px; }
+    .cli-session-row:hover, .cli-session-row.active { background:#26344a; }
+    .cli-session { display:block; flex:1; min-width:0; border:0; border-radius:9px; padding:10px; background:transparent; color:#dce5f1; text-align:left; cursor:pointer; }
+    .cli-session-delete { flex-shrink:0; margin-right:5px; padding:5px 7px; border:1px solid transparent; border-radius:6px; background:transparent; color:#a3b0c1; cursor:pointer; font-size:11px; }
+    .cli-session-delete:hover { color:#ff8c8c; border-color:#70404b; background:#3a2030; }
+    .cli-session-delete:focus-visible { outline:2px solid #ff8c8c; outline-offset:2px; }
+    .cli-session:disabled, .cli-session-delete:disabled, .cli-new-session:disabled { opacity:.5; cursor:not-allowed; }
     .cli-session-topic { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
     .cli-session-time { display:block; margin-top:4px; color:#8e9bad; font-size:11px; }
     .cli-shell { min-height:0; display:flex; flex-direction:column; }
@@ -89,7 +96,7 @@
     .cli-command-hint:hover { background:#2c384c; }
     .cli-command-hint code { min-width:130px; color:#78a9ff; font-family:ui-monospace,Consolas,monospace; }
     .cli-command-hint span { color:#aab8ca; }
-  .cli-md { color:#dce5f1; font-size:14px; line-height:1.65; }
+  .cli-md { color:#dce5f1; font-size:14px; line-height:1.65; white-space:normal; }
   .cli-md p { margin:0 0 10px; }
   .cli-md ul, .cli-md ol { margin:4px 0 8px 22px; padding:0; }
   .cli-md li { margin:2px 0; }
@@ -97,6 +104,16 @@
   .cli-md code { background:#283346; border-radius:4px; padding:1px 4px; }
   .cli-md pre code { background:transparent; padding:0; }
   .cli-md blockquote { margin:6px 0; padding-left:10px; border-left:3px solid #5b82c5; color:#aab8ca; }
+  .cli-md a { color:#9fc2ff; overflow-wrap:anywhere; }
+  .cli-md img { max-width:100%; height:auto; vertical-align:middle; border-radius:6px; }
+  .cli-md hr { margin:14px 0; border:0; border-top:1px solid #354154; }
+  .cli-md .task-list-item { list-style:none; }
+  .cli-md .task-checkbox { margin:0 5px 0 0; vertical-align:middle; }
+  .cli-md-table { margin:8px 0 14px; max-width:100%; overflow-x:auto; }
+  .cli-md-table table { width:100%; border-collapse:collapse; white-space:normal; }
+  .cli-md-table th, .cli-md-table td { padding:7px 10px; border:1px solid #354154; text-align:left; vertical-align:top; }
+  .cli-md-table th { background:#202837; }
+  .cli-md-table tbody tr:nth-child(even) { background:#1a2230; }
     .cli-live-status { display:flex; align-items:center; width:max-content; max-width:100%; box-sizing:border-box; margin:8px 0; padding:6px 10px; border:1px solid #354154; border-radius:8px; color:#aab8ca; background:#1d2532; font-size:12px; white-space:normal; }
     .cli-live-status.running { color:#9fc2ff; border-color:#3f5f8d; }
     .cli-live-status.done { color:#8fc9a3; border-color:#3d654d; }
@@ -249,6 +266,7 @@
 </div>
 </div>
 
+<script src="/assets/markdown-it.js"></script>
 <script>
 // ====== 静态 UI 文案（双语） ======
 const UI = {
@@ -263,6 +281,16 @@ const UI = {
   cliThinking: { zh_CN:'AI 思考中…',             en_US:'AI is thinking…' },
   cliCancel:   { zh_CN:'取消',                  en_US:'Cancel' },
   saveBtn:     { zh_CN:'保存并重载',            en_US:'Save & reload' },
+  modelContextLookup: { zh_CN:'查询当前模型的上下文窗口', en_US:'Check active model context window' },
+  modelContextPending: { zh_CN:'正在查询模型信息…', en_US:'Checking model metadata…' },
+  modelContextUnconfigured: { zh_CN:'请先保存模型、API 地址和 API Key。', en_US:'Save a model, API URL and API key first.' },
+  modelContextFailed: { zh_CN:'无法读取供应商的模型列表', en_US:'Could not read the provider model list' },
+  modelContextUnknown: { zh_CN:'接口未公布上下文窗口', en_US:'Context window unreported' },
+  modelContextWindow: { zh_CN:'上下文窗口', en_US:'Context window' },
+  modelContextInput: { zh_CN:'最大输入', en_US:'Max input' },
+  modelContextOutput: { zh_CN:'最大输出', en_US:'Max output' },
+  modelContextProvider: { zh_CN:'供应商模型列表', en_US:'Provider model list' },
+  modelContextDocs: { zh_CN:'阿里云百炼官方文档', en_US:'Alibaba Cloud model documentation' },
   footerNote:  { zh_CN:'保存后会自动热重载（等同 /exai reload），包括 webui 端口变更也即时生效（会自动重启服务）。',
                  en_US:'Saving triggers a hot reload (same as /exai reload); webui port changes apply immediately (service auto-restarts).' },
   rewardTitle: { zh_CN:'审核奖励物品',          en_US:'Review reward items' },
@@ -428,6 +456,8 @@ let cliHistIdx = -1;
 let cliLoaded = false;
 function makeId() { return 's' + Math.random().toString(36).slice(2) + Date.now().toString(36); }
 let cliRequestBusy = false;
+let cliDeleteBusy = false;
+let cliSessionsLoadId = 0;
 let cliStreamFinished = false;
 let cliAiSessionId = localStorage.getItem('exai.cli.aiSessionId') || makeId();
 let cliPendingConfirmIds = [];
@@ -457,22 +487,36 @@ const CLI_BOTTOM_THRESHOLD = 48;
   async function cliLoadSessions() {
     const box = document.getElementById('cliSessions');
     if (!box) return;
+    const loadId = ++cliSessionsLoadId;
     try {
       const r = await fetch('/api/cli/sessions');
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
+      if (loadId !== cliSessionsLoadId) return;
       box.innerHTML = '';
       (data.sessions || []).forEach(session => {
+        const row = document.createElement('div');
+        row.className = 'cli-session-row' + (session.id === cliAiSessionId ? ' active' : '');
         const button = document.createElement('button');
-        button.type = 'button'; button.className = 'cli-session' + (session.id === cliAiSessionId ? ' active' : '');
+        button.type = 'button'; button.className = 'cli-session';
         const topic = document.createElement('span'); topic.className = 'cli-session-topic';
         topic.textContent = session.topic || (LANG === 'en_US' ? 'Untitled conversation' : '未命名会话');
         const time = document.createElement('span'); time.className = 'cli-session-time';
         time.textContent = cliFormatTime(session.createdAt) + ' · ' + session.turns + (LANG === 'en_US' ? ' turns' : ' 轮');
         button.append(topic, time);
         button.onclick = () => cliSwitchSession(session.id);
-        box.appendChild(button);
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.className = 'cli-session-delete';
+        remove.textContent = LANG === 'en_US' ? 'Delete' : '删除';
+        remove.title = LANG === 'en_US' ? 'Permanently delete this conversation' : '永久删除此会话';
+        remove.setAttribute('aria-label', remove.textContent + ': ' + topic.textContent);
+        remove.onclick = event => { event.stopPropagation(); cliDeleteSession(session.id, topic.textContent); };
+        row.append(button, remove);
+        box.appendChild(row);
       });
+      cliSetSessionControls();
     } catch (e) {
+      if (loadId !== cliSessionsLoadId) return;
       box.textContent = LANG === 'en_US' ? 'Failed to load sessions' : '会话加载失败';
     }
   }
@@ -480,9 +524,11 @@ const CLI_BOTTOM_THRESHOLD = 48;
   async function cliLoadTranscript() {
     const out = document.getElementById('cliOut');
     if (!out) return;
+    const requestedId = cliAiSessionId;
     try {
-      const r = await fetch('/api/cli/session?id=' + encodeURIComponent(cliAiSessionId));
+      const r = await fetch('/api/cli/session?id=' + encodeURIComponent(requestedId));
       const data = await r.json();
+      if (requestedId !== cliAiSessionId) return;
       cliApplyMeta(data);
       out.innerHTML = '';
       cliCurrentMd = null;
@@ -504,12 +550,13 @@ const CLI_BOTTOM_THRESHOLD = 48;
       });
       cliScrollToBottom();
     } catch (e) {
+      if (requestedId !== cliAiSessionId) return;
       out.textContent = LANG === 'en_US' ? 'Failed to load conversation' : '加载会话失败';
     }
   }
 
   async function cliSwitchSession(id) {
-    if (cliRequestBusy) return;
+    if (cliRequestBusy || cliDeleteBusy) return;
     if (!id || id === cliAiSessionId) return;
     cliAiSessionId = id;
     localStorage.setItem('exai.cli.aiSessionId', cliAiSessionId);
@@ -519,12 +566,56 @@ const CLI_BOTTOM_THRESHOLD = 48;
   }
 
   async function cliNewSession() {
-    if (cliRequestBusy) return;
+    if (cliRequestBusy || cliDeleteBusy) return;
     cliAiSessionId = makeId();
     localStorage.setItem('exai.cli.aiSessionId', cliAiSessionId);
     cliPendingConfirmIds = [];
     await cliLoadTranscript();
     await cliLoadSessions();
+  }
+
+  function cliSetSessionControls() {
+    const busy = cliRequestBusy || cliDeleteBusy;
+    document.querySelectorAll('.cli-session, .cli-session-delete, .cli-new-session').forEach(button => { button.disabled = busy; });
+    const input = document.getElementById('cliInput');
+    const resume = document.getElementById('cliContinue');
+    if (input) input.disabled = busy;
+    if (resume) resume.disabled = busy;
+  }
+
+  async function cliDeleteSession(id, topic) {
+    if (cliRequestBusy || cliDeleteBusy) return;
+    const message = LANG === 'en_US'
+      ? 'Permanently delete "' + topic + '"? Chat history and saved task progress will be removed, and pending changes cancelled. Applied configuration changes will NOT be reverted.'
+      : '确定永久删除“' + topic + '”？聊天记录和任务进度将被删除，待确认修改将取消。已经保存的配置不会回滚。';
+    if (!window.confirm(message)) return;
+    cliDeleteBusy = true;
+    cliSetSessionControls();
+    try {
+      const response = await fetch('/api/cli/session/delete', {
+        method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ id:id })
+      });
+      const data = await response.json();
+      if (response.status !== 404 && (!response.ok || data.ok !== true)) {
+        throw new Error(data.error || ('HTTP ' + response.status));
+      }
+      if (id === cliAiSessionId) {
+        cliAiSessionId = makeId();
+        localStorage.setItem('exai.cli.aiSessionId', cliAiSessionId);
+        cliPendingConfirmIds = [];
+        cliHist = [];
+        cliHistIdx = -1;
+        const input = document.getElementById('cliInput');
+        if (input) { input.value = ''; cliAutoResize(input); }
+        await cliLoadTranscript();
+      }
+      await cliLoadSessions();
+    } catch (error) {
+      window.alert((LANG === 'en_US' ? 'Unable to delete conversation: ' : '会话删除失败：') + error.message);
+    } finally {
+      cliDeleteBusy = false;
+      cliSetSessionControls();
+    }
   }
 
   async function cliRefreshAfterCommand(cmd) {
@@ -624,26 +715,74 @@ function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
-function renderMarkdown(src) {
-  src = String(src || '').replace(/\r\n/g, '\n');
-  const blocks = [];
-  src = src.replace(/```([^\n`]*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    const key = ' CODE' + blocks.length + ' ';
-    blocks.push('<pre><code>' + escapeHtml(code) + '</code></pre>');
-    return key;
+const cliMarkdown = typeof window.markdownit === 'function' ? createMarkdownRenderer() : null;
+
+function createMarkdownRenderer() {
+  const markdown = window.markdownit({ html:false, breaks:true, linkify:true });
+  const validateLink = markdown.validateLink;
+  markdown.validateLink = url => !/^data:/i.test(url) && validateLink(url);
+  const rules = markdown.renderer.rules;
+  rules.link_open = (tokens, index, options, env, renderer) => {
+    const link = tokens[index];
+    if (/^(https?:)?\/\//i.test(link.attrGet('href') || '')) {
+      link.attrSet('target', '_blank');
+      link.attrSet('rel', 'noopener noreferrer');
+    }
+    return renderer.renderToken(tokens, index, options);
+  };
+  const renderImage = rules.image;
+  rules.image = (tokens, index, options, env, renderer) => {
+    tokens[index].attrSet('loading', 'lazy');
+    tokens[index].attrSet('referrerpolicy', 'no-referrer');
+    return renderImage(tokens, index, options, env, renderer);
+  };
+  rules.table_open = () => '<div class="cli-md-table"><table>\n';
+  rules.table_close = () => '</table></div>\n';
+  rules.th_open = (tokens, index, options, env, renderer) => {
+    tokens[index].attrSet('scope', 'col');
+    return renderer.renderToken(tokens, index, options);
+  };
+
+  markdown.core.ruler.after('inline', 'chat_task_lists', state => {
+    for (let index = 2; index < state.tokens.length; index++) {
+      const inline = state.tokens[index];
+      const paragraph = state.tokens[index - 1];
+      const item = state.tokens[index - 2];
+      if (inline.type !== 'inline' || paragraph.type !== 'paragraph_open' || item.type !== 'list_item_open') continue;
+      const marker = /^\[([ xX])\](?:[ \t]+|$)/.exec(inline.content);
+      const text = inline.children[0];
+      if (!marker || !text || text.type !== 'text' || !text.content.startsWith(marker[0])) continue;
+      const checkbox = new state.Token('task_checkbox', 'input', 0);
+      checkbox.meta = marker[1] !== ' ';
+      text.content = text.content.slice(marker[0].length);
+      inline.children.unshift(checkbox);
+      item.attrJoin('class', 'task-list-item');
+    }
   });
-  let html = escapeHtml(src);
-  html = html.replace(/ CODE(\d+) /g, (_, i) => blocks[Number(i)] || '');
-  html = html.replace(/^&gt;\s?(.*)$/gm, '<blockquote>$1</blockquote>');
-  html = html.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>').replace(/^##\s+(.+)$/gm, '<h2>$1</h2>').replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
-  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  html = html.replace(/(^|\n)((?:\s*[-*]\s+[^\n]+\n?)+)/g, (m, p, list) => p + '<ul>' + list.trim().split(/\n/).map(x => '<li>' + x.replace(/^\s*[-*]\s+/, '') + '</li>').join('') + '</ul>');
-  html = html.split(/\n{2,}/).map(part => {
-    if (/^\s*<(pre|ul|blockquote|h\d)/.test(part)) return part;
-    return '<p>' + part.replace(/\n/g, '<br>') + '</p>';
-  }).join('');
-  return html;
+  rules.task_checkbox = (tokens, index) =>
+    '<input type="checkbox" class="task-checkbox" aria-label="Task" disabled' + (tokens[index].meta ? ' checked' : '') + '> ';
+  return markdown;
+}
+
+function renderMarkdown(src) {
+  const text = String(src || '').replace(/\r\n?/g, '\n');
+  if (!cliMarkdown) return escapeHtml(text).replace(/\n/g, '<br>');
+  if (!/`[^`\n]*\|/.test(text)) return cliMarkdown.render(text);
+
+  const env = {};
+  const tokens = cliMarkdown.parse(text, env);
+  const lines = text.split('\n');
+  let changed = false;
+  for (const token of tokens) {
+    if (token.type !== 'table_open' || !token.map) continue;
+    for (let index = token.map[0]; index < token.map[1]; index++) {
+      const escaped = lines[index].replace(/\\[\\`]|(`+)[^`]*\1(?!`)/g, (span, fence) =>
+        fence ? span.replace(/\\[\\|]|\|/g, delimiter => delimiter === '|' ? '\\|' : delimiter) : span);
+      changed = changed || escaped !== lines[index];
+      lines[index] = escaped;
+    }
+  }
+  return changed ? cliMarkdown.render(lines.join('\n')) : cliMarkdown.renderer.render(tokens, cliMarkdown.options, env);
 }
 
 function cliKey(e) {
@@ -721,8 +860,9 @@ function cliAtLastLine(el) {
 }
 
 async function cliRun(cmd) {
-  if (cliRequestBusy) return;
+  if (cliRequestBusy || cliDeleteBusy) return;
   cliRequestBusy = true;
+  cliSetSessionControls();
   cliStreamFinished = false;
   const inp = document.getElementById('cliInput');
   const resume = document.getElementById('cliContinue');
@@ -749,6 +889,7 @@ async function cliRun(cmd) {
     cliRequestBusy = false;
     await cliRefreshAfterCommand(cmd);
     inp.disabled = false;
+    cliSetSessionControls();
     cliAutoResize(inp);
     inp.focus();
   }
@@ -834,7 +975,7 @@ function cliApplyMeta(d) {
     if (button) {
       button.textContent = LANG === 'en_US' ? 'Continue task' : '继续任务';
       button.hidden = !d.canContinue;
-      button.disabled = cliRequestBusy;
+      button.disabled = cliRequestBusy || cliDeleteBusy;
       button.title = '本次模型调用 ' + (d.iterations || 0) + ' 轮，累计 ' + (d.totalIterations || 0) + ' 轮';
     }
   }
@@ -855,19 +996,22 @@ function cliShowConfirmAll(ids) {
 }
 
 async function cliConfirmAll() {
-  if (!cliPendingConfirmIds.length) return;
+  if (cliDeleteBusy || !cliPendingConfirmIds.length) return;
+  const requestedId = cliAiSessionId;
   const ids = cliPendingConfirmIds.slice();
   cliPendingConfirmIds = [];
   cliAppend('plugins/' + cliCwd + '> 全部确认\n', 'var(--accent)');
   try {
     const r = await fetch('/api/cli/confirm-all', {
       method:'POST', headers:{ 'Content-Type':'application/json' },
-      body: JSON.stringify({ ids: ids, aiSessionId: cliAiSessionId })
+      body: JSON.stringify({ ids: ids, aiSessionId: requestedId })
     });
     const d = await r.json();
+    if (requestedId !== cliAiSessionId) return;
     if (d.output) cliAppend(d.output + '\n', d.ok === false ? '#f85149' : null);
     else if (d.error) cliAppend(d.error + '\n', '#f85149');
   } catch (e) {
+    if (requestedId !== cliAiSessionId) return;
     cliAppend('全部确认失败: ' + e + '\n', '#f85149');
   }
 }
@@ -929,6 +1073,36 @@ function rewardItemRow(item) {
   return row;
 }
 
+let modelContextRequest = 0;
+
+async function lookupModelContext(button, status) {
+  const request = ++modelContextRequest;
+  button.disabled = true;
+  status.textContent = t(UI.modelContextPending);
+  try {
+    const response = await fetch('/api/config/model-context', { method:'POST' });
+    const data = await response.json();
+    if (request !== modelContextRequest) return;
+    if (!response.ok) {
+      status.textContent = data.error === 'not_configured' ? t(UI.modelContextUnconfigured) :
+        t(UI.modelContextFailed) + (data.providerStatus ? ` (HTTP ${data.providerStatus})` : '');
+      return;
+    }
+    const format = count => count.toLocaleString(LANG === 'en_US' ? 'en-US' : 'zh-CN') + ' tokens';
+    const details = [data.model, data.contextWindowTokens ?
+      `${t(UI.modelContextWindow)} ${format(data.contextWindowTokens)}` : t(UI.modelContextUnknown)];
+    if (data.maxInputTokens) details.push(`${t(UI.modelContextInput)} ${format(data.maxInputTokens)}`);
+    if (data.maxOutputTokens) details.push(`${t(UI.modelContextOutput)} ${format(data.maxOutputTokens)}`);
+    if (data.source === 'provider') details.push(t(UI.modelContextProvider));
+    if (data.source === 'aliyun_documentation') details.push(t(UI.modelContextDocs));
+    status.textContent = details.join(' · ');
+  } catch (e) {
+    if (request === modelContextRequest) status.textContent = t(UI.modelContextFailed);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderConfig(data) {
   LANG = (data.values && data.values.language) || data.lang || 'zh_CN';
   i18nEls.length = 0;
@@ -939,7 +1113,15 @@ function renderConfig(data) {
     const card = el('div', { class:'card' }, [ h2 ]);
     g.fields.forEach(f => {
       const lbl = el('label'); i18nEls.push({ el:lbl, obj:f.label });
-      card.appendChild(el('div', { class:'row' }, [ lbl, fieldInput(f, data.values[f.path]) ]));
+      let input = fieldInput(f, data.values[f.path]);
+      if (f.path === 'llm.model') {
+        const button = el('button', { class:'btn ghost', type:'button' });
+        const status = el('span', { class:'model-context-status', id:'modelContextStatus', role:'status' });
+        i18nEls.push({ el:button, obj:UI.modelContextLookup });
+        button.onclick = () => lookupModelContext(button, status);
+        input = el('div', {}, [input, el('div', { class:'model-context-controls' }, [button, status])]);
+      }
+      card.appendChild(el('div', { class:'row' }, [ lbl, input ]));
     });
     root.appendChild(card);
   });
@@ -1029,8 +1211,12 @@ async function save() {
       body: JSON.stringify(collect())
     });
     const data = await r.json();
-    if (data.ok) showToast('toast', t(UI.savedOk), true);
-    else showToast('toast', t(UI.saveFail) + (data.error || t(UI.unknownErr)), false);
+    if (data.ok) {
+      modelContextRequest++;
+      const modelContextStatus = document.getElementById('modelContextStatus');
+      if (modelContextStatus) modelContextStatus.textContent = '';
+      showToast('toast', t(UI.savedOk), true);
+    } else showToast('toast', t(UI.saveFail) + (data.error || t(UI.unknownErr)), false);
   } catch (e) {
     showToast('toast', t(UI.saveFail) + e, false);
   } finally { btn.disabled = false; }

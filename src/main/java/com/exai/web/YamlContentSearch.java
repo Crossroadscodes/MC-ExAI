@@ -67,8 +67,8 @@ final class YamlContentSearch {
         String section = string(args, "path", "");
         Path base = root.getCanonicalFile().toPath();
         Path target = scope.getCanonicalFile().toPath();
-        if (!target.startsWith(base)) throw new SecurityException("Search outside plugins root");
-        if (!Files.exists(target)) throw new FileNotFoundException("Search scope not found");
+        ConfigPaths.requireInsideRoot(base, target);
+        Files.readAttributes(target, java.nio.file.attribute.BasicFileAttributes.class);
         Scan scan = new Scan(base);
         scan.collect(target);
         Collections.sort(scan.files, Comparator.comparing(path -> relative(base, path)));

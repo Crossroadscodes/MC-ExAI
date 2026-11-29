@@ -7,6 +7,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class ToolConversationTest {
+    @Test public void linkageFailureBecomesASavedTaskFailureInsteadOfEscapingTheStream() {
+        ToolConversation state = new ToolConversation();
+        LLMService.ToolChatResult result = new Model(1).runWithTools("system", state, new JsonArray(),
+                (name, args) -> { throw new NoClassDefFoundError("private-missing-class"); },
+                null, 0, 1000, 20, 24000, 8, 4000, () -> {});
+        assertFalse(result.isOk());
+        assertEquals("FAILED", state.status);
+        assertTrue(state.canContinue());
+        assertTrue(result.getError().contains("NoClassDefFoundError"));
+        assertFalse(result.getError().contains("private-missing-class"));
+    }
+    @Test public void rawSearchAndLineReadsCanResumeAsReadOnlyCalls() {
+        for (String name : new String[]{"search_config", "search_file_content", "search_yaml_keys", "search_yaml_values", "list_yaml_keys", "read_yaml_snippet", "read_yaml_lines"}) {
+            ToolConversation state = new ToolConversation();
+            state.add(tool("pending", name));
+            state.startedCalls.add("pending");
+            AtomicInteger executions = new AtomicInteger();
+            assertTrue(run(new Model(0), state, executions, null, () -> {}).isOk());
+            assertEquals(1, executions.get());
+        }
+    }
     static JsonObject tool(String id, String name) {
         JsonObject m = new JsonObject();
         m.addProperty("role", "assistant");

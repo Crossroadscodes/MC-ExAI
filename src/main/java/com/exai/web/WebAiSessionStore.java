@@ -293,6 +293,25 @@ public final class WebAiSessionStore {
         SESSIONS.clear();
     }
 
+    public static synchronized DeleteStatus deleteSession(String id) {
+        if (!validId(id)) throw new IllegalArgumentException("Invalid session id");
+        loadIfNeeded();
+        if (BUSY.containsKey(id)) return DeleteStatus.BUSY;
+        Path file = sessionFile(id);
+        boolean exists = SESSIONS.containsKey(id) || BROKEN.contains(id);
+        for (String suffix : new String[]{"", ".bak", ".tmp", ".bak.tmp", ".corrupt"}) {
+            exists |= Files.exists(file.resolveSibling(file.getFileName() + suffix));
+        }
+        if (!exists) return DeleteStatus.NOT_FOUND;
+        deleteSessionFiles(id);
+        SESSIONS.remove(id);
+        BROKEN.remove(id);
+        LOCK_DEPTH.remove(id);
+        return DeleteStatus.DELETED;
+    }
+
+    public enum DeleteStatus { DELETED, NOT_FOUND, BUSY }
+
     private static boolean validId(String id) {
         return id != null && id.length() > 0 && id.length() <= 64 && id.matches("[A-Za-z0-9_-]+");
     }
@@ -489,6 +508,7 @@ public final class WebAiSessionStore {
             Files.deleteIfExists(AtomicJsonFile.backup(file));
             Files.deleteIfExists(file.resolveSibling(file.getFileName() + ".tmp"));
             Files.deleteIfExists(file.resolveSibling(file.getFileName() + ".bak.tmp"));
+            Files.deleteIfExists(file.resolveSibling(file.getFileName() + ".corrupt"));
             Files.deleteIfExists(file);
         } catch (IOException e) { throw new IllegalStateException("清理会话失败: " + id, e); }
     }

@@ -73,4 +73,11 @@ public class ConversationContextTest {
         ToolConversation state = new ToolConversation(); state.addText("user", repeat(6000));
         ConversationContext.prepare(state, "sys", 4000, 8, 600, prompt -> "summary");
     }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void respectsBudgetBelow4000ForSmallModelWindows() {
+        ToolConversation state = new ToolConversation();
+        state.addText("user", repeat(3500));
+        ConversationContext.prepare(state, "sys", 3276, 8, 600, prompt -> "summary");
+    }
 }

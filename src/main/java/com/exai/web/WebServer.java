@@ -15,8 +15,10 @@ import com.exai.manager.KnowledgeFileManager;
 import com.exai.manager.KnowledgeIdService;
 import com.exai.manager.PluginDescriptionManager;
 import com.exai.manager.PluginHelpProbe;
+import com.exai.service.LLMService;
 import com.exai.service.TokenUsageStore;
 import com.exai.evaluation.RagEvaluationService;
+import com.exai.utils.HttpJsonClient;
 import com.exai.web.tool.ToolContext;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
@@ -118,12 +120,14 @@ public class WebServer {
             server.createContext("/api/auth/logout", WebServer::handleLogout);
             server.createContext("/api/auth/session", WebServer::handleSession);
             createProtectedContext("/api/config", WebServer::handleConfig);
+            createProtectedContext("/api/config/model-context", WebServer::handleModelContext);
             createProtectedContext("/api/usage/daily", WebServer::handleDailyUsage);
             createProtectedContext("/api/files/list", WebServer::handleFileList);
             createProtectedContext("/api/files/read", WebServer::handleFileRead);
             createProtectedContext("/api/files/write", WebServer::handleFileWrite);
             createProtectedContext("/api/cli/confirm-all", WebServer::handleCliConfirmAll);
             createProtectedContext("/api/cli/sessions", WebServer::handleCliSessions);
+            createProtectedContext("/api/cli/session/delete", WebServer::handleCliSessionDelete);
             createProtectedContext("/api/cli/session", WebServer::handleCliSession);
             createProtectedContext("/api/cli/stream", WebServer::handleCliStream);
             createProtectedContext("/api/cli", WebServer::handleCli);
@@ -144,6 +148,7 @@ public class WebServer {
             createProtectedContext("/api/rag-dataset/logs", WebServer::handleRagDatasetLogs);
             createProtectedContext("/api/rag-dataset/migrate", WebServer::handleRagDatasetMigrate);
             createProtectedContext("/api/rag-dataset/knowledge", WebServer::handleRagDatasetKnowledge);
+            server.createContext("/assets/markdown-it.js", WebServer::handleMarkdownScript);
             server.createContext("/", WebServer::handleRoot);
             server.start();
             boundHost = Config.webuiHost;
@@ -395,12 +400,41 @@ public class WebServer {
             ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
             ex.getResponseHeaders().set("Cache-Control", "no-store");
             ex.getResponseHeaders().set("Content-Security-Policy",
-                    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+                    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                            + "img-src 'self' https:; base-uri 'none'; frame-ancestors 'none'");
             ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
             ex.getResponseHeaders().set("Referrer-Policy", "no-referrer");
             ex.sendResponseHeaders(200, page.length);
             try (OutputStream os = ex.getResponseBody()) {
                 os.write(page);
+            }
+        } finally {
+            ex.close();
+        }
+    }
+
+    private static void handleMarkdownScript(HttpExchange ex) throws IOException {
+        try {
+            if (!"/assets/markdown-it.js".equals(ex.getRequestURI().getPath())) {
+                sendText(ex, 404, "Not Found");
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
+                ex.getResponseHeaders().set("Allow", "GET");
+                sendText(ex, 405, "Method Not Allowed");
+                return;
+            }
+            byte[] script = readResource("web/vendor/markdown-it/markdown-it.umd.min.js");
+            if (script == null) {
+                sendText(ex, 404, "Markdown renderer not found");
+                return;
+            }
+            ex.getResponseHeaders().set("Content-Type", "application/javascript; charset=utf-8");
+            ex.getResponseHeaders().set("Cache-Control", "no-cache");
+            ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+            ex.sendResponseHeaders(200, script.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(script);
             }
         } finally {
             ex.close();
@@ -431,6 +465,40 @@ public class WebServer {
         }
     }
 
+    private static void handleModelContext(HttpExchange ex) throws IOException {
+        try {
+            if (!"/api/config/model-context".equals(ex.getRequestURI().getPath())) {
+                sendError(ex, 404, "Not Found");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                sendText(ex, 405, "Method Not Allowed");
+                return;
+            }
+            LLMService llm = Config.llm;
+            if (llm == null || !llm.isConfigured()) {
+                sendError(ex, 409, "not_configured");
+                return;
+            }
+            JsonObject result;
+            try {
+                result = llm.lookupContextWindow();
+            } catch (HttpJsonClient.HttpStatusException e) {
+                JsonObject error = new JsonObject();
+                error.addProperty("error", "provider_unavailable");
+                error.addProperty("providerStatus", e.getStatus());
+                sendJson(ex, 502, error);
+                return;
+            } catch (IOException e) {
+                sendError(ex, 502, "provider_unavailable");
+                return;
+            }
+            sendJson(ex, 200, result);
+        } finally {
+            ex.close();
+        }
+    }
+
     private static void handleDailyUsage(HttpExchange ex) throws IOException {
         try {
             if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
@@ -456,10 +524,7 @@ public class WebServer {
     static File resolveSafe(String rel) throws IOException {
         File base = pluginsRoot();
         File target = new File(base, rel == null ? "" : rel).getCanonicalFile();
-        String bp = base.getPath();
-        if (!target.getPath().equals(bp) && !target.getPath().startsWith(bp + File.separator)) {
-            throw new SecurityException("路径越界，已拒绝");
-        }
+        ConfigPaths.requireInsideRoot(base.toPath(), target.toPath());
         return target;
     }
 
@@ -650,6 +715,41 @@ public class WebServer {
             sendJson(ex, 200, WebAiSessionStore.transcript(id));
         } catch (Exception e) {
             sendError(ex, 500, String.valueOf(e.getMessage()));
+        } finally {
+            ex.close();
+        }
+    }
+
+    static void handleCliSessionDelete(HttpExchange ex) throws IOException {
+        try {
+            if (!"/api/cli/session/delete".equals(ex.getRequestURI().getPath())) {
+                sendError(ex, 404, "Not Found");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                ex.getResponseHeaders().set("Allow", "POST");
+                sendError(ex, 405, "Method Not Allowed");
+                return;
+            }
+            String id = requiredToolString(parseToolRequest(readBody(ex)), "id");
+            WebAiSessionStore.DeleteStatus status = WebCli.deleteSession(id);
+            if (status == WebAiSessionStore.DeleteStatus.BUSY) {
+                sendError(ex, 409, "会话正在执行，请等待当前请求结束后再删除 / Conversation is busy; retry after it finishes");
+            } else if (status == WebAiSessionStore.DeleteStatus.NOT_FOUND) {
+                sendError(ex, 404, "会话不存在 / Conversation not found");
+            } else {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("ok", true);
+                out.put("id", id);
+                out.put("deleted", true);
+                sendJson(ex, 200, out);
+            }
+        } catch (IllegalArgumentException error) {
+            sendError(ex, 400, "会话 ID 或请求格式无效 / Invalid session id or request");
+        } catch (RuntimeException error) {
+            java.util.logging.Logger.getLogger(WebServer.class.getName())
+                    .log(java.util.logging.Level.WARNING, "Unable to delete Web AI conversation", error);
+            sendError(ex, 500, "会话删除失败，记录未从内存移除，请修复后重试 / Unable to delete conversation; retry after fixing storage");
         } finally {
             ex.close();
         }

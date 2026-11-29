@@ -11,7 +11,7 @@ public final class ConversationContext {
 
     public static JsonArray prepare(ToolConversation state, String system, int maxChars,
                                     int recentGroups, int summaryChars, Summarizer summarizer) {
-        maxChars = Math.max(4000, maxChars);
+        maxChars = Math.max(1, maxChars);
         summaryChars = Math.min(Math.max(256, summaryChars), maxChars / 3);
         List<Integer> starts = groups(state.messages);
         int start = Math.min(state.summaryThrough, state.messages.size());
@@ -49,7 +49,7 @@ public final class ConversationContext {
         int remaining = maxChars - summary.length() - 128;
         if (tail.toString().length() > remaining) shrinkResults(tail, remaining);
         if (tail.toString().length() > remaining) {
-            throw new IllegalArgumentException("当前消息组超过上下文预算，请缩小请求或提高 webui.ai.contextMaxChars");
+            throw new IllegalArgumentException("当前消息组超过上下文预算（" + maxChars + " 字符），请缩小请求");
         }
         if (!summary.isEmpty()) result.add(text("user", summary));
         for (JsonElement el : tail) result.add(el);
