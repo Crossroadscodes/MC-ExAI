@@ -116,6 +116,6 @@ png/
 
 /FORUM.md
 
-# Local API test credentials and session cookies
-/docs/cookies.txt
-/docs/test.sh
+# Local documentation and skills
+/docs/
+/skills/
