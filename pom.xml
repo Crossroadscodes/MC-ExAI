@@ -6,7 +6,7 @@
 
   <groupId>com.exai</groupId>
   <artifactId>ExAI</artifactId>
-  <version>1.0.8</version>
+  <version>2.0.1</version>
   <packaging>jar</packaging>
 
   <name>ExAI</name>
@@ -34,6 +34,8 @@
                   <groupId>org.webjars.npm</groupId>
                   <artifactId>markdown-it</artifactId>
                   <version>15.0.3</version>
+                  <!-- The unpack marker can outlive the generated browser bundle. -->
+                  <overWrite>true</overWrite>
                   <outputDirectory>${project.build.outputDirectory}/web/vendor/markdown-it</outputDirectory>
                   <includes>**/markdown-it.umd.min.js,**/LICENSE</includes>
                   <fileMappers>

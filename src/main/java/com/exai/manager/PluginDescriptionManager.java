@@ -68,7 +68,7 @@ public class PluginDescriptionManager {
         try {
             conf.save(f);
         } catch (IOException ex) {
-            ExAI.getInstance().getLogger().warning("保存 pluginDesc.yml 失败: " + ex.getMessage());
+            ExAI.getInstance().getLogger().warning(Lang.text("保存 pluginDesc.yml 失败: ", "Failed to save pluginDesc.yml: ") + ex.getMessage());
         }
     }
 

@@ -1,5 +1,7 @@
 package com.exai.web;
 
+import com.exai.i18n.Lang;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -14,8 +16,8 @@ final class ConfigPaths {
 
         Violation(Reason reason) {
             super(reason == Reason.SCOPE_MISMATCH
-                    ? "file 不在指定 directory 内；file 始终相对 plugins/，不是相对 directory。请修正路径参数，这不表示文件读取权限不足。"
-                    : "路径或链接目标超出允许访问的 plugins/ 根目录，已拒绝访问。");
+                    ? Lang.text("file 不在指定 directory 内；file 始终相对 plugins/，不是相对 directory。请修正路径参数，这不表示文件读取权限不足。", "file is outside directory. Resolve file relative to plugins/, not directory. Correct the arguments before retrying.")
+                    : Lang.text("路径或链接目标超出允许访问的 plugins/ 根目录，已拒绝访问。", "Access denied. The path or link target is outside plugins/."));
             this.reason = reason;
         }
     }

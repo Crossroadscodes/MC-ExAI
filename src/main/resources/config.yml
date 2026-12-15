@@ -4,10 +4,12 @@ language: zh_CN
 # 存储模式 / Storage mode
 # mysql: 使用 MySQL 数据库 (需配置 storage-data)
 # yml:   使用本地 YAML 文件 (数据保存在 plugins/ExAI/data/ 与 knowledge.yml)
+# Use mysql with storage-data below, or yml for local YAML storage.
 storage:
   type: yml
 
 # 存储数据 (仅 storage.type=mysql 时使用)
+# Database settings apply only to mysql.
 storage-data:
   address: 127.0.0.1:3306
   database: xx
@@ -20,11 +22,19 @@ storage-data:
 # 密钥库路径相对 plugins/ExAI/；请限制 config.yml 和密钥库文件的系统访问权限。
 # 使用控制台或 OP 执行 /exai webpasswd <username> <password> 生成密码哈希；不要在公开聊天中输入密码。
 # 修改 enabled / host / port 后执行 /exai reload(或在网页里保存) 即可生效，无需重启服务器。
+# Web administration over HTTPS. Bind to 127.0.0.1 for local access or 0.0.0.0 for all IPv4 interfaces.
+# A missing PKCS#12 file creates a self-signed certificate. Paths are relative to plugins/ExAI/.
+# Restrict access to config.yml and the keystore. Set credentials in the console with /exai webpasswd <username> <password>.
+# Never post passwords in chat. Run /exai reload after changes, or save from the Web panel.
 webui:
   # 网页 AI 任务记忆：每次运行的轮数及自动摘要设置。
+  # Web AI iteration limit, retained messages and automatic summaries.
   ai:
     debug: false
     maxIterations: 20
+    # Web 根目录字面搜索和玩家白名单搜索的可选加速。可填 rg 可执行文件路径，留空时使用 Java。
+    # Optional ripgrep executable for literal and allowlisted searches. Leave empty for Java search.
+    ripgrepExecutable: "rg"
     recentMessageGroups: 8
     summaryMaxChars: 4000
   enabled: false
@@ -37,52 +47,71 @@ webui:
     enabled: true
     keyStore: "webui.p12"
     # 初次启动自动初始化
+    # Generated on first use.
     password: ""
 
 # 大模型配置
+# Language model
 llm:
   baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1"
   model: "qwen-plus"
   apiKey: ""
   # AI 回答温度 (0~1)：越低越严谨、越不容易产生幻觉，事实问答建议 0.2~0.3
+  # Temperature ranges from 0 to 1. Use 0.2 to 0.3 for factual answers.
   temperature: 0.3
   # 公屏聊天相关
-  chatKeywords: "吗,呢,么,嘛,咋,啥,谁,哪,哪里,哪儿,哪个,多少,多久,为何,为啥,为什么,如何,怎么,怎么办,怎么做,怎么用,怎么样,怎么回事,怎么搞,是不是,是否,能不能,可不可以,？,?"
+  # Public chat
+  # "@lang" 使用当前语言文件的默认值。自定义关键词用英文逗号分隔，英文按完整单词匹配，忽略大小写。
+  # "@lang" uses the active locale. Separate keywords with commas. English words match whole words regardless of case.
+  chatKeywords: "@lang"
   chatResponseCD: 60
   chatResponseEnabled: true
-  chatResponseSuffix: "(可以通过菜单直接与我对话哦~，这个后缀可以修改成任意内容)"
+  # 留空不追加后缀 / Set to "" for no suffix.
+  chatResponseSuffix: "@lang"
 
-# 助手配置
 # Embedding / vector configuration. Leave apiKey empty to reuse llm.apiKey.
 # baseUrl must be an OpenAI-compatible v1 root; requests are sent to <baseUrl>/embeddings.
+# 向量服务留空 apiKey 时复用 llm.apiKey。baseUrl 为兼容 OpenAI 的 v1 根地址，请求路径为 /embeddings。
 embedding:
   baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1"
   apiKey: ""
   model: "text-embedding-v3"
   dimensions: 1024
 
+# 助手配置 / Assistant settings
 assistant:
   name: "ExAI"
 
 # RAG 离线评估：裁判复用 llm 配置，并以温度 0 调用。
+# Offline RAG evaluation uses the configured LLM at zero temperature.
 evaluation:
   judge:
     # 正确性、忠实性、相关性均达到此分数（满分 5）才算通过
+    # Correctness, faithfulness and relevance must each reach this score out of 5.
     passScore: 4
   # plugins/ExAI/evaluation/results/ 中保留的最近报告数
+  # Number of recent reports kept in plugins/ExAI/evaluation/results/.
   resultRetention: 20
 
 # GUI配置
+# Game menu
 gui:
-  title: "ExAI 对话助手"
+  title: "@lang"
   charNumPerLine: 30
 
 # 知识库配置
+# Knowledge base
 knowledge:
+  agenticRag:
+    # 仅添加适合向普通玩家公开的 YAML，路径相对 plugins/。空列表关闭 Agent 兜底。
+    # Only add player-safe YAML paths relative to plugins/. Leave empty to disable the fallback agent.
+    allowedConfigPaths: []
   minSimilarity: 0.35
   # 单次回答最多注入的知识库文档数：越少越不容易拼凑出错误答案，建议 3~5
+  # Maximum documents per answer. Recommended range is 3–5.
   maxDocs: 3
   # BM25 与 Embedding 的加权 RRF 混合检索参数。权重会在加载时自动归一化。
+  # Hybrid BM25 and embedding search via weighted RRF. Weights are normalized on load.
   hybrid:
     embeddingWeight: 0.5
     bm25Weight: 0.5
@@ -92,36 +121,52 @@ knowledge:
   # 玩家书本提交的 AI 初审：开启后，玩家通过书本上传的问答会先交给 AI 判断是否适合入库，
   # 不符合规定(玩笑/广告/答非所问/明显错误/无意义)的不允许上传；通过的仍进入待审核队列等 OP 复核。
   # AI 服务不可用时拦截提交并提示玩家稍后再试。
+  # AI screens book submissions for jokes, ads, irrelevant or incorrect answers before staff review.
+  # Submissions are blocked while the AI is unavailable.
   playerSubmitReview:
     enabled: true
   # 公屏问答自动采集：监听公屏「玩家提问→他人回答→(提问者感谢)」，
   # 由 AI 结合上下文判断该回答是否适合作为一条知识(二元判定，不打分)，过滤搞笑/不正经回复，
   # 通过的进入待审核队列供管理员复核；被提问者致谢的会带「已致谢」标识。
+  # Collect public questions and replies. AI screens candidates before staff review.
+  # The queue marks replies acknowledged by the asker.
   autoCollect:
     enabled: true
     contextMessages: 6
     # 提问后多少秒内的他人回答视为候选回答
+    # Seconds after a question to consider replies.
     answerWindowSeconds: 60
     # 回答出现后等待提问者感谢的时间窗(秒)，窗口结束仍会照常初审
+    # Seconds to wait for thanks before screening. Thanks are optional.
     thanksWindowSeconds: 20
     # 过滤过短回答的最小字符数
+    # Minimum reply length in characters.
     minAnswerLength: 4
     # 采集到新条目时，是否提示在线的审核员(拥有 opPermission)
+    # Notify online reviewers with opPermission of new entries.
     notifyReviewers: true
     # 感谢关键词(英文逗号分隔)，命中即视为提问者致谢
+    # Comma-separated words that signal thanks.
     thanksKeywords: "谢谢,感谢,thx,thanks,3q,谢了,多谢,懂了,明白了,学到了,解决了,有用"
   # 文档导入：把 plugins/ExAI/import/ 下的文档分片送入大模型，抽取成一条条问答知识，
   # 进入待审核队列由管理员逐段复核。使用命令 /exai import <文件名> 触发(仅 OP)。
   # 支持格式：txt / md / docx（老 .doc 不支持，请另存为 docx）；图片(png/jpg/jpeg/gif/bmp/webp)需配置下方 visionModel。
+  # Import from plugins/ExAI/import/ with /exai import <filename> (OP only). Extracted Q&A goes to staff review.
+  # Use txt, md or docx. Convert legacy doc files first. Images (png/jpg/jpeg/gif/bmp/webp) require visionModel.
   documentImport:
     # 单次送入大模型的文档片段字符数：过大可能超出模型上下文，过小会增加调用次数
+    # Characters per chunk. Larger chunks use more context, smaller ones require more calls.
     chunkSize: 1500
     # 单次抽取允许的最大输出 token
+    # Maximum output tokens per extraction.
     maxTokens: 1500
     # 抽取温度 (0~1)：低一些更忠于原文、更不易编造
+    # Extraction temperature (0–1). Lower values favor fidelity.
     temperature: 0.3
     # 图片导入用的视觉模型(复用上方 llm 的 apiKey 与 baseUrl)。留空则不支持图片导入。
     # DashScope 可填 qwen-vl-plus 或 qwen-vl-max 等支持视觉的模型。
+    # Vision model for image imports, sharing llm.apiKey and baseUrl. Leave empty to disable.
+    # DashScope examples include qwen-vl-plus and qwen-vl-max.
     visionModel: ""
   knowledgeReview:
     opPermission: "exai.op"
@@ -129,7 +174,7 @@ knowledge:
       vault:
         enabled: true
         amount: 100
-        currencyName: "微光币"
+        currencyName: "@lang"
       items:
         - material: DIAMOND
           amount: 1

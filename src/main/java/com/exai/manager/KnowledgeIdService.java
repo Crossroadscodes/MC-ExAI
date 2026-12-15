@@ -77,7 +77,7 @@ public final class KnowledgeIdService {
                 return KnowledgeFileManager.readAll();
             } catch (Exception e) {
                 lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                ExAI.getInstance().getLogger().warning("知识 ID 自动补齐失败: " + lastError);
+                ExAI.getInstance().getLogger().warning(Lang.text("知识 ID 自动补齐失败: ", "Could not assign missing knowledge IDs: ") + lastError);
                 return initialEntries == null ? new ArrayList<>() : initialEntries;
             } finally {
                 running = false;
@@ -120,7 +120,7 @@ public final class KnowledgeIdService {
                 return newId;
             } catch (Exception e) {
                 lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                ExAI.getInstance().getLogger().warning("重新生成知识 ID 失败: " + lastError);
+                ExAI.getInstance().getLogger().warning(Lang.text("重新生成知识 ID 失败: ", "Could not regenerate knowledge IDs: ") + lastError);
                 return null;
             } finally {
                 running = false;

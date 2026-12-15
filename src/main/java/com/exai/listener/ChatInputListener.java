@@ -2,6 +2,7 @@ package com.exai.listener;
 
 import com.exai.ExAI;
 import com.exai.config.Config;
+import com.exai.entity.AnswerMethod;
 import com.exai.entity.Answer;
 import com.exai.entity.PlayerQuestion;
 import com.exai.entity.RagStatus;
@@ -48,24 +49,28 @@ public class ChatInputListener implements Listener {
                 String documents;
                 String answerText;
                 RagStatus ragStatus;
+                AnswerMethod method;
                 if (classification == QuestionClassifier.Result.NOT_QUESTION) {
                     answerText = Lang.get("chat.not-a-question-empty");
                     documents = "";
+                    method = AnswerMethod.UNKNOWN;
                     ragStatus = RagStatus.NOT_QUESTION;
                 } else if (classification == QuestionClassifier.Result.UNAVAILABLE) {
                     answerText = Lang.get("chat.question-classifier-unavailable");
                     documents = "";
+                    method = AnswerMethod.UNKNOWN;
                     ragStatus = RagStatus.MODEL_ERROR;
                 } else {
                     Answer answer = Config.generator.generateAnswer(pQuestion, false);
                     documents = String.join(", ", answer.getSources());
                     answerText = answer.getAnswer();
+                    method = answer.getAnswerMethod();
                     ragStatus = answer.getStatus();
                 }
                 Bukkit.getScheduler().runTask(ExAI.getInstance(), () -> {
                     player.sendMessage(Lang.get("chat.response", Config.assistantName, answerText));
                     DataUtils.insertLogAsync(playerName, message, answerText, documents,
-                            Lang.get("log.source-private"), ragStatus);
+                            Lang.get("log.source-private"), method, ragStatus);
                     if (ragStatus == RagStatus.ANSWERED) {
                         CDUtils.startDialogueCD(player);
                     }

@@ -31,12 +31,7 @@ public class ShadedSearchIT {
             catch (ClassNotFoundException expected) { }
             Class<?> registry = loader.loadClass("com.exai.web.PluginConfigTool");
             @SuppressWarnings("unchecked") java.util.List<String> names = (java.util.List<String>) registry.getMethod("toolNames").invoke(null);
-            assertTrue(names.contains("search_config"));
-            for (String legacy : new String[]{"list_yaml_keys", "search_yaml_keys", "search_yaml_values",
-                    "search_file_content", "read_yaml_snippet", "read_yaml_lines", "get_yaml_value"}) {
-                assertFalse(names.contains(legacy));
-                assertEquals(Boolean.TRUE, registry.getMethod("hasTool", String.class).invoke(null, legacy));
-            }
+            assertEquals(java.util.Arrays.asList("propose_yaml_set", "search_config"), names);
             Class<?> jsonType = loader.loadClass("com.google.gson.JsonObject");
             Object query = jsonType.getConstructor().newInstance();
             jsonType.getMethod("addProperty", String.class, String.class).invoke(query, "keyword", "command|alias|permission|enable|disable");

@@ -1,5 +1,7 @@
 package com.exai.web;
 
+import com.exai.i18n.Lang;
+
 import com.exai.ExAI;
 import com.exai.service.ToolConversation;
 import java.io.IOException;
@@ -27,8 +29,6 @@ import java.util.LinkedHashMap;
 
 /** Separate display transcripts and durable tool execution ledgers, stored per session. */
 public final class WebAiSessionStore {
-    private static final int MAX_CONTEXT_MESSAGES = 16; // 8 rounds injected into the LLM
-    private static final int MAX_TOTAL_CHARS = 14000;
     /** 最后一轮对话距今超过 30 天的会话会被清理。 */
     private static final long CONVERSATION_RETENTION_MS = 30L * 24L * 60L * 60L * 1000L;
     /** 还没有任何对话的新会话只在内存中短暂保留，避免浏览器探测请求无限累积。 */
@@ -93,7 +93,7 @@ public final class WebAiSessionStore {
 
     public static synchronized void checkpoint(String id) {
         Session session = SESSIONS.get(id);
-        if (session == null) throw new IllegalStateException("会话不存在");
+        if (session == null) throw new IllegalStateException(Lang.text("会话不存在", "Session not found"));
         session.touch();
         session.lastConversation = System.currentTimeMillis();
         save(id);
@@ -114,7 +114,7 @@ public final class WebAiSessionStore {
         if (id == null || id.isEmpty()) return;
         ToolConversation task = execution(id);
         com.exai.service.LLMService.closePendingCalls(task);
-        task.addText("user", "[配置操作结果] " + event);
+        task.addText("user", Lang.text("[配置操作结果] ", "[Configuration result] ") + event);
         checkpoint(id);
     }
 
@@ -124,7 +124,7 @@ public final class WebAiSessionStore {
         loadIfNeeded();
         cleanup();
         String id = validId(requestedId) ? requestedId : newId();
-        if (BROKEN.contains(id)) throw new IllegalStateException("会话文件及备份损坏，无法恢复: " + id);
+        if (BROKEN.contains(id)) throw new IllegalStateException(Lang.text("会话文件及备份损坏，无法恢复: ", "The session and its backup are corrupt: ") + id);
         Session s = SESSIONS.get(id);
         if (s == null) {
             s = new Session();
@@ -132,34 +132,6 @@ public final class WebAiSessionStore {
         }
         s.touch();
         return id;
-    }
-
-    public static synchronized JsonArray history(String id) {
-        String sid = ensure(id);
-        Session s = SESSIONS.get(sid);
-        JsonArray arr = new JsonArray();
-        if (s == null) return arr;
-        s.touch();
-        LinkedList<Msg> context = new LinkedList<>();
-        int contextChars = 0;
-        for (int i = s.messages.size() - 1; i >= 1; i -= 2) {
-            Msg assistant = s.messages.get(i);
-            Msg user = s.messages.get(i - 1);
-            if (assistant.turnId != user.turnId) continue;
-            int pairChars = assistant.content.length() + user.content.length();
-            if (context.size() + 2 > MAX_CONTEXT_MESSAGES
-                    || (contextChars + pairChars > MAX_TOTAL_CHARS && !context.isEmpty())) break;
-            context.addFirst(assistant);
-            context.addFirst(user);
-            contextChars += pairChars;
-        }
-        for (Msg m : context) {
-            JsonObject o = new JsonObject();
-            o.addProperty("role", m.role);
-            o.addProperty("content", m.content);
-            arr.add(o);
-        }
-        return arr;
     }
 
     /** Allocates a stable identifier for one user/assistant exchange. */
@@ -261,7 +233,7 @@ public final class WebAiSessionStore {
         String sid = ensure(id);
         Session s = SESSIONS.get(sid);
         if (s == null || !turnIds(sid).contains(turnId)) {
-            return new RewindResult(false, 0, "轮次不存在或已不在当前会话记忆中: " + turnId);
+            return new RewindResult(false, 0, Lang.text("轮次不存在或已不在当前会话记忆中: ", "Turn missing or no longer in this conversation: ") + turnId);
         }
         int removedMessages = 0;
         Iterator<Msg> it = s.messages.iterator();
@@ -372,17 +344,17 @@ public final class WebAiSessionStore {
                 if ("RUNNING".equals(session.execution.status)) {
                     String completedText = finalResponse(session.execution);
                     session.execution.status = completedText == null ? "INTERRUPTED" : "COMPLETED";
-                    session.execution.reason = completedText == null ? "服务器重启，等待明确继续" : "";
+                    session.execution.reason = completedText == null ? Lang.text("服务器重启，等待明确继续", "Server restarted. Resume manually.") : "";
                 }
                 restorePendingDisplay(session);
                 SESSIONS.put(id, session);
             } catch (Exception e) {
                 BROKEN.add(id);
-                System.err.println("读取 Web AI 会话失败: " + id + ": " + e.getMessage());
+                System.err.println(Lang.text("读取 Web AI 会话失败: ", "Failed to load Web AI session: ") + id + ": " + e.getMessage());
             }
         }
         try { migrateLegacy(); }
-        catch (Exception e) { loaded = false; throw new IllegalStateException("迁移 Web AI 会话失败", e); }
+        catch (Exception e) { loaded = false; throw new IllegalStateException(Lang.text("迁移 Web AI 会话失败", "Web AI session migration failed"), e); }
         cleanup();
     }
 
@@ -400,10 +372,11 @@ public final class WebAiSessionStore {
         if (session.messages.isEmpty()) return;
         Msg last = session.messages.getLast();
         if (!"assistant".equals(last.role) || last.turnId != session.execution.turnId
-                || !"任务执行中，进度将逐步保存。".equals(last.content)) return;
+                || !("任务执行中，进度将逐步保存。".equals(last.content)
+                || "Task running. Progress will be saved as it runs.".equals(last.content))) return;
         String text = "COMPLETED".equals(session.execution.status) ? finalResponse(session.execution) : null;
-        if (text == null) text = "任务已停止，已保存执行进度。" + session.execution.reason
-                + (session.execution.canContinue() ? "\n可点击继续任务或输入 /continue。" : "");
+        if (text == null) text = Lang.text("任务已停止，已保存执行进度。", "Task stopped. Progress saved. ") + session.execution.reason
+                + (session.execution.canContinue() ? Lang.text("\n可点击继续任务或输入 /continue。", "\nSelect Continue or enter /continue.") : "");
         session.messages.set(session.messages.size() - 1, new Msg("assistant", text, last.turnId));
     }
 
@@ -498,7 +471,7 @@ public final class WebAiSessionStore {
             try { AtomicJsonFile.write(sessionFile(id), data, WebAiSessionStore::validSnapshot); return; }
             catch (IOException e) { failure = e; }
         }
-        throw new IllegalStateException("会话保存失败，已停止执行；内存进度保留，请修复磁盘后继续", failure);
+        throw new IllegalStateException(Lang.text("会话保存失败，已停止执行；内存进度保留，请修复磁盘后继续", "Session save failed. Progress is in memory. Fix the storage issue before resuming."), failure);
     }
 
     private static void deleteSessionFiles(String id) {
@@ -510,7 +483,7 @@ public final class WebAiSessionStore {
             Files.deleteIfExists(file.resolveSibling(file.getFileName() + ".bak.tmp"));
             Files.deleteIfExists(file.resolveSibling(file.getFileName() + ".corrupt"));
             Files.deleteIfExists(file);
-        } catch (IOException e) { throw new IllegalStateException("清理会话失败: " + id, e); }
+        } catch (IOException e) { throw new IllegalStateException(Lang.text("清理会话失败: ", "Failed to clean up session: ") + id, e); }
     }
 
     private static String string(JsonObject object, String key) {

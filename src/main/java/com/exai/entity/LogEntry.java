@@ -12,6 +12,7 @@ public class LogEntry {
     private String aiResponse;
     private String documentId;
     private String source;
+    private AnswerMethod answerMethod = AnswerMethod.UNKNOWN;
     private RagStatus ragStatus;
     private String createTime;
     private String rawContext;

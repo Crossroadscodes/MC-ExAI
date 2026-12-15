@@ -1,6 +1,7 @@
 package com.exai;
 
 import com.exai.config.Config;
+import com.exai.i18n.Lang;
 import com.exai.data.DataContainer;
 import com.exai.listener.ChatInputListener;
 import com.exai.listener.GUIListener;
@@ -33,7 +34,7 @@ public final class ExAI extends JavaPlugin {
             try {
                 PluginDescriptionManager.scanAndMerge();
             } catch (Exception e) {
-                getLogger().warning("启动扫描插件失败: " + e.getMessage());
+                getLogger().warning(Lang.text("启动扫描插件失败: ", "Plugin scan failed on startup: ") + e.getMessage());
             }
         }, 40L);
     }

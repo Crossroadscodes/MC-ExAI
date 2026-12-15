@@ -7,6 +7,63 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class ToolConversationTest {
+    @Test public void errorsInOneBatchShareACorrectionRound() {
+        ToolConversation state = new ToolConversation();
+        JsonObject batch = tool("a", "search_config");
+        for (String id : new String[]{"b", "c"}) {
+            batch.getAsJsonArray("tool_calls").add(tool(id, "search_config").getAsJsonArray("tool_calls").get(0));
+        }
+        state.add(batch);
+        Model model = new Model(0);
+        model.runWithTools("system", state, new JsonArray(), (name, args) ->
+                JsonParser.parseString("{\"ok\":false,\"retryable\":true}").getAsJsonObject(),
+                null, 0, 1000, 20, 24000, 8, 4000, () -> {});
+        assertEquals("COMPLETED", state.status);
+        assertEquals(1, state.correctionCount);
+        assertEquals(1, model.calls);
+    }
+
+    @Test public void correctionBudgetPausesWithCompletePairsAndResumeDoesNotReplay() {
+        ToolConversation state = new ToolConversation();
+        AtomicInteger executions = new AtomicInteger();
+        Model model = new Model(5);
+        LLMService.ToolChatResult result = model.runWithTools("system", state, new JsonArray(), (name, args) -> {
+            executions.incrementAndGet();
+            return JsonParser.parseString("{\"ok\":false,\"retryable\":true,\"argument\":\"limit\"}").getAsJsonObject();
+        }, null, 0, 1000, 20, 24000, 8, 4000, () -> {});
+        assertEquals("PAUSED", result.getStatus());
+        assertEquals(3, model.calls);
+        assertEquals(6, state.messages.size());
+        for (int i = 0; i < 3; i++) {
+            JsonObject message = state.messages.get(2 * i + 1).getAsJsonObject();
+            assertEquals("call" + (i + 1), message.get("tool_call_id").getAsString());
+            JsonObject feedback = JsonParser.parseString(message.get("content").getAsString()).getAsJsonObject();
+            assertEquals(i < 2, feedback.get("retryable").getAsBoolean());
+        }
+        assertTrue(run(new Model(0), state, executions, null, () -> {}).isOk());
+        assertEquals(3, executions.get());
+    }
+
+    @Test public void malformedJsonGivesSafeFeedbackBeforeNextModelRequest() {
+        Model model = new Model(1) {
+            @Override protected JsonObject requestToolMessage(JsonObject body, ToolStreamListener listener) throws IOException {
+                JsonObject reply = super.requestToolMessage(body, listener);
+                if (calls == 1) reply.getAsJsonArray("tool_calls").get(0).getAsJsonObject()
+                        .getAsJsonObject("function").addProperty("arguments", "{\"private-value\":");
+                return reply;
+            }
+        };
+        AtomicInteger executions = new AtomicInteger();
+        assertTrue(run(model, new ToolConversation(), executions, null, () -> {}).isOk());
+        assertEquals(0, executions.get());
+        JsonArray messages = model.lastBody.getAsJsonArray("messages");
+        String content = messages.get(messages.size() - 1).getAsJsonObject().get("content").getAsString();
+        assertFalse(content.contains("private-value"));
+        JsonObject feedback = JsonParser.parseString(content).getAsJsonObject();
+        assertEquals("arguments", feedback.get("argument").getAsString());
+        assertTrue(feedback.get("retryable").getAsBoolean());
+    }
+
     @Test public void linkageFailureBecomesASavedTaskFailureInsteadOfEscapingTheStream() {
         ToolConversation state = new ToolConversation();
         LLMService.ToolChatResult result = new Model(1).runWithTools("system", state, new JsonArray(),
@@ -18,8 +75,8 @@ public class ToolConversationTest {
         assertTrue(result.getError().contains("NoClassDefFoundError"));
         assertFalse(result.getError().contains("private-missing-class"));
     }
-    @Test public void rawSearchAndLineReadsCanResumeAsReadOnlyCalls() {
-        for (String name : new String[]{"search_config", "search_file_content", "search_yaml_keys", "search_yaml_values", "list_yaml_keys", "read_yaml_snippet", "read_yaml_lines"}) {
+    @Test public void activeReadOnlyToolsCanResume() {
+        for (String name : new String[]{"search_config", "read_skill"}) {
             ToolConversation state = new ToolConversation();
             state.add(tool("pending", name));
             state.startedCalls.add("pending");
@@ -28,6 +85,17 @@ public class ToolConversationTest {
             assertEquals(1, executions.get());
         }
     }
+    @Test public void retiredToolIsNotReplayedAfterUpgrade() {
+        ToolConversation state = new ToolConversation();
+        state.add(tool("pending", "search_plugins"));
+        state.startedCalls.add("pending");
+        AtomicInteger executions = new AtomicInteger();
+        assertTrue(run(new Model(0), state, executions, null, () -> {}).isOk());
+        assertEquals(0, executions.get());
+        assertEquals("tool", state.messages.get(1).getAsJsonObject().get("role").getAsString());
+        assertEquals("pending", state.messages.get(1).getAsJsonObject().get("tool_call_id").getAsString());
+    }
+
     static JsonObject tool(String id, String name) {
         JsonObject m = new JsonObject();
         m.addProperty("role", "assistant");
@@ -54,7 +122,7 @@ public class ToolConversationTest {
             lastBody = body.deepCopy();
             calls++;
             if (fail) throw new IOException("interrupted");
-            if (calls <= toolsUntil) return tool("call" + calls, "get_yaml_value");
+            if (calls <= toolsUntil) return tool("call" + calls, "search_config");
             JsonObject result = new JsonObject();
             result.addProperty("role", "assistant");
             result.addProperty("content", "finished");

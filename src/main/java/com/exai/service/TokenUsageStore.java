@@ -1,5 +1,7 @@
 package com.exai.service;
 
+import com.exai.i18n.Lang;
+
 import com.exai.ExAI;
 import com.google.gson.*;
 import java.io.File;
@@ -103,11 +105,11 @@ public final class TokenUsageStore {
     }
 
     private static String reasonDescription(String reason) {
-        if ("missing_usage".equals(reason)) return "接口未返回有效的 usage 用量对象";
-        if ("missing_total_tokens".equals(reason)) return "usage 中缺少 total_tokens 总用量字段";
-        if ("invalid_total_tokens".equals(reason)) return "total_tokens 不是有效的非负整数";
-        if ("request_failed".equals(reason)) return "请求发生异常，无法确认完整 Token 用量";
-        return "历史用量诊断记录";
+        if ("missing_usage".equals(reason)) return Lang.text("接口未返回有效的 usage 用量对象", "No valid usage object in the response");
+        if ("missing_total_tokens".equals(reason)) return Lang.text("usage 中缺少 total_tokens 总用量字段", "Missing total_tokens in usage");
+        if ("invalid_total_tokens".equals(reason)) return Lang.text("total_tokens 不是有效的非负整数", "total_tokens must be a nonnegative integer");
+        if ("request_failed".equals(reason)) return Lang.text("请求发生异常，无法确认完整 Token 用量", "Request failed. Total token usage is unknown.");
+        return Lang.text("历史用量诊断记录", "Historical usage diagnostics");
     }
 
     private static String jsonType(JsonElement value) {

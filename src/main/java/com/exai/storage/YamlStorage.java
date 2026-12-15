@@ -3,6 +3,7 @@ package com.exai.storage;
 import com.exai.ExAI;
 import com.exai.data.DataContainer;
 import com.exai.data.KnowledgeQueue;
+import com.exai.entity.AnswerMethod;
 import com.exai.entity.KnowledgeEntry;
 import com.exai.entity.LogEntry;
 import com.exai.entity.PendingReward;
@@ -243,7 +244,7 @@ public class YamlStorage implements DataStorage {
     @Override
     public void insertLog(String playerName, String playerInput, String aiResponse,
                           String documentId, String source, RagStatus ragStatus, String rawContext,
-                          String retrievalQuestion) {
+                          String retrievalQuestion, AnswerMethod answerMethod) {
         synchronized (logLock) {
             int id = logConf.getInt("next-id", 1);
             String base = "entries." + id;
@@ -254,6 +255,7 @@ public class YamlStorage implements DataStorage {
             logConf.set(base + ".ai-response", aiResponse);
             logConf.set(base + ".document-id", documentId == null ? "" : documentId);
             logConf.set(base + ".source", source == null ? "" : source);
+            logConf.set(base + ".answer-method", (answerMethod == null ? AnswerMethod.UNKNOWN : answerMethod).name());
             logConf.set(base + ".rag-status", (ragStatus == null ? RagStatus.UNKNOWN : ragStatus).name());
             logConf.set(base + ".create-time",
                     new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date()));
@@ -305,6 +307,7 @@ public class YamlStorage implements DataStorage {
                         logConf.getString(base + ".create-time", ""),
                         logConf.getString(base + ".raw-context", "")
                 );
+                entry.setAnswerMethod(AnswerMethod.fromString(logConf.getString(base + ".answer-method")));
                 entry.setRetrievalQuestion(logConf.getString(base + ".retrieval-question", ""));
                 result.add(entry);
             }
@@ -496,21 +499,21 @@ public class YamlStorage implements DataStorage {
     @Override
     public List<KnowledgeEntry> readKnowledge() {
         // yml 模式下运行时知识库直接读文件，不经过存储层
-        throw new UnsupportedOperationException("当前为 yml 存储模式，知识库读写走本地文件");
+        throw new UnsupportedOperationException(Lang.text("当前为 yml 存储模式，知识库读写走本地文件", "YAML storage reads and writes local knowledge files."));
     }
 
     @Override
     public void writeKnowledge(List<KnowledgeEntry> entries) {
-        throw new UnsupportedOperationException("当前为 yml 存储模式，知识库读写走本地文件");
+        throw new UnsupportedOperationException(Lang.text("当前为 yml 存储模式，知识库读写走本地文件", "YAML storage reads and writes local knowledge files."));
     }
 
     @Override
     public void exportKnowledge(List<KnowledgeEntry> entries) {
-        throw new UnsupportedOperationException("当前为 yml 存储模式，无需/无法导出到数据库；请先在配置中切到 mysql 存储");
+        throw new UnsupportedOperationException(Lang.text("当前为 yml 存储模式，无需/无法导出到数据库；请先在配置中切到 mysql 存储", "Switch from YAML to MySQL storage before exporting to the database."));
     }
 
     @Override
     public void exportPluginDescriptions(List<PluginDescriptionEntry> entries) {
-        throw new UnsupportedOperationException("当前为 yml 存储模式，无需/无法导出到数据库；请先在配置中切到 mysql 存储");
+        throw new UnsupportedOperationException(Lang.text("当前为 yml 存储模式，无需/无法导出到数据库；请先在配置中切到 mysql 存储", "Switch from YAML to MySQL storage before exporting to the database."));
     }
 }

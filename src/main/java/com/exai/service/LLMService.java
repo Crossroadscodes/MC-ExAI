@@ -1,5 +1,7 @@
 package com.exai.service;
 
+import com.exai.i18n.Lang;
+
 import com.exai.utils.HttpJsonClient;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -57,6 +59,10 @@ public class LLMService {
     public interface ToolExecutor {
         JsonObject execute(String name, JsonObject arguments);
         default JsonObject recover(String name, JsonObject arguments) { return null; }
+        /** Supplies required local calls to complete a tool operation before asking the model again. */
+        default JsonArray requiredToolFollowUps(ToolConversation state) { return new JsonArray(); }
+        /** Supplies local read-only calls to run if the next model response would end the task. */
+        default JsonArray toolCallsBeforeFinalReply(ToolConversation state) { return new JsonArray(); }
     }
 
     /** 流式工具调用监听器。 */
@@ -125,53 +131,9 @@ public class LLMService {
         }
     }
 
-    /**
-     * OpenAI-compatible function calling：发送 tools，执行 message.tool_calls，并把 tool 结果回传，
-     * 直到模型返回最终文本或达到最大轮次。失败时返回结构化错误，不使用聊天兜底文案。
-     */
-    public ToolChatResult completeWithTools(String systemPrompt,
-                                            String userPrompt,
-                                            JsonArray tools,
-                                            ToolExecutor executor,
-                                            double temperature,
-                                            int maxTokens,
-                                            int maxIterations) {
-        return completeWithTools(systemPrompt, new JsonArray(), userPrompt, tools, executor,
-                temperature, maxTokens, maxIterations);
-    }
-
-    public ToolChatResult completeWithTools(String systemPrompt,
-                                            JsonArray historyMessages,
-                                            String userPrompt,
-                                            JsonArray tools,
-                                            ToolExecutor executor,
-                                            double temperature,
-                                            int maxTokens,
-                                            int maxIterations) {
-        ToolConversation state = new ToolConversation();
-        appendSafeHistory(state.messages, historyMessages);
-        state.addText("user", userPrompt == null ? "" : userPrompt);
-        return runWithTools(systemPrompt, state, tools, executor, null, temperature, maxTokens,
-                maxIterations, contextBudgetChars(), 8, 4000, () -> {});
-    }
-
-    public ToolChatResult completeWithToolsStreaming(String systemPrompt,
-                                                     JsonArray historyMessages,
-                                                     String userPrompt,
-                                                     JsonArray tools,
-                                                     ToolExecutor executor,
-                                                     ToolStreamListener listener,
-                                                     double temperature,
-                                                     int maxTokens,
-                                                     int maxIterations) {
-        ToolConversation state = new ToolConversation();
-        appendSafeHistory(state.messages, historyMessages);
-        state.addText("user", userPrompt == null ? "" : userPrompt);
-        return runWithTools(systemPrompt, state, tools, executor, listener, temperature, maxTokens,
-                maxIterations, contextBudgetChars(), 8, 4000, () -> {});
-    }
-
     public interface Checkpoint { void save(); }
+
+    private static final int MAX_TOOL_CORRECTIONS = 2;
 
     /** A completed tool response is persisted before advancing to the next tool/model request. */
     public ToolChatResult runWithTools(String systemPrompt, ToolConversation state, JsonArray tools,
@@ -182,15 +144,19 @@ public class LLMService {
         state.status = "RUNNING";
         state.reason = "";
         state.iterations = 0;
+        state.correctionCount = 0;
         try {
             saveCheckpoint(state, checkpoint, listener, "task_start", null);
             finishPendingTools(state, executor, listener, checkpoint);
+            if (state.correctionCount > MAX_TOOL_CORRECTIONS) return pauseCorrections(state, checkpoint, listener);
+            finishRequiredToolFollowUps(state, executor, listener, checkpoint);
             if (!state.pendingInput.isEmpty()) {
                 state.addText("user", state.pendingInput);
                 state.pendingInput = "";
                 saveCheckpoint(state, checkpoint, listener, "pending_input", null);
             }
             for (int i = 1; i <= limit; i++) {
+                if (state.correctionCount > MAX_TOOL_CORRECTIONS) return pauseCorrections(state, checkpoint, listener);
                 JsonArray messages = prepareContext(state, systemPrompt, contextChars, recentGroups, summaryChars, listener, i);
                 state.iterations = i;
                 state.totalIterations++;
@@ -204,25 +170,37 @@ public class LLMService {
                     body.add("tools", tools);
                     body.addProperty("tool_choice", "auto");
                 }
-                JsonObject msg = timedModelRequest(body, state, listener);
-                if (msg == null) throw new IOException("模型响应中没有 message");
+                JsonArray followUp = executor == null ? new JsonArray() : executor.toolCallsBeforeFinalReply(state);
+                boolean deferContent = followUp.size() > 0;
+                JsonObject msg = timedModelRequest(body, state, listener, deferContent);
+                if (msg == null) throw new IOException(Lang.text("模型响应中没有 message", "Missing message in model response"));
                 if (!msg.has("role")) msg.addProperty("role", "assistant");
                 JsonArray calls = getToolCalls(msg);
+                if (deferContent && (calls == null || calls.size() == 0)) {
+                    status(listener, Lang.text("正在读取搜索命中的配置上下文", "Reading configuration around search results"));
+                    msg = new JsonObject();
+                    msg.addProperty("role", "assistant");
+                    msg.add("tool_calls", followUp);
+                    calls = followUp;
+                }
                 if (calls != null) {
                     java.util.Set<String> ids = new java.util.HashSet<>();
                     for (JsonElement call : calls) {
                         String id = str(call.getAsJsonObject(), "id");
                         if (id == null || id.isEmpty() || !ids.add(id))
-                            throw new IOException("工具调用 ID 缺失或重复，未执行此批调用");
+                            throw new IOException(Lang.text("工具调用 ID 缺失或重复，未执行此批调用", "Missing or duplicate tool call ID. This batch was skipped."));
                     }
                 }
                 String content = contentOf(msg);
                 if ((calls == null || calls.size() == 0) && (content == null || content.trim().isEmpty()))
-                    throw new IOException("模型未返回内容");
+                    throw new IOException(Lang.text("模型未返回内容", "The model returned no content"));
+                if (deferContent && listener != null && hasText(content)) listener.onContentDelta(content);
                 state.add(msg);
                 saveCheckpoint(state, checkpoint, listener, "model_response", null);
                 if (calls != null && calls.size() > 0) {
                     finishPendingTools(state, executor, listener, checkpoint);
+                    if (state.correctionCount > MAX_TOOL_CORRECTIONS) return pauseCorrections(state, checkpoint, listener);
+                    finishRequiredToolFollowUps(state, executor, listener, checkpoint);
                     continue;
                 }
                 state.status = "COMPLETED";
@@ -230,7 +208,7 @@ public class LLMService {
                 return new ToolChatResult(true, content.trim(), null, i);
             }
             state.status = "PAUSED";
-            state.reason = "已达到本次 " + limit + " 轮模型调用上限，进度已保存。点击继续或输入 /continue 可接着执行。";
+            state.reason = Lang.text("已达到本次 ", "Reached the limit of ") + limit + Lang.text(" 轮模型调用上限，进度已保存。点击继续或输入 /continue 可接着执行。", " model rounds. Progress saved. Select Continue or enter /continue to resume.");
             saveCheckpoint(state, checkpoint, listener, "task_pause", null);
             return ToolChatResult.paused(state.reason, state.iterations);
         } catch (Exception | LinkageError e) {
@@ -239,7 +217,7 @@ public class LLMService {
             if (e instanceof LinkageError) {
                 java.util.logging.Logger.getLogger(LLMService.class.getName())
                         .log(java.util.logging.Level.SEVERE, "Agent runtime dependency failure", e);
-                state.reason = "插件运行依赖缺失或冲突（" + e.getClass().getSimpleName() + "），请查看服务端日志并重新部署完整插件 JAR";
+                state.reason = Lang.text("插件运行依赖缺失或冲突（", "Missing or incompatible plugin dependency (") + e.getClass().getSimpleName() + Lang.text("），请查看服务端日志并重新部署完整插件 JAR", "). Check server logs and redeploy the complete plugin JAR.");
             } else state.reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             try { saveCheckpoint(state, checkpoint, null, "task_failure", null); }
             catch (Exception saveError) { state.reason = saveError.getMessage(); }
@@ -247,18 +225,42 @@ public class LLMService {
         }
     }
 
+    private ToolChatResult pauseCorrections(ToolConversation state, Checkpoint checkpoint,
+                                            ToolStreamListener listener) throws IOException {
+        state.status = "PAUSED";
+        state.reason = Lang.text("已用完本次 2 次参数纠错机会，进度已保存。请检查工具参数后输入 /continue 继续。", "Both argument correction attempts have been used. Progress saved. Review the arguments and enter /continue to resume.");
+        saveCheckpoint(state, checkpoint, listener, "task_pause", null);
+        return ToolChatResult.paused(state.reason, state.iterations);
+    }
+
+    private void finishRequiredToolFollowUps(ToolConversation state, ToolExecutor executor,
+                                             ToolStreamListener listener, Checkpoint checkpoint) throws IOException {
+        if (executor == null) return;
+        JsonArray calls;
+        while ((calls = executor.requiredToolFollowUps(state)).size() > 0) {
+            status(listener, Lang.text("正在自动继续搜索 YAML 配置", "Continuing YAML search"));
+            JsonObject assistant = new JsonObject();
+            assistant.addProperty("role", "assistant");
+            assistant.add("tool_calls", calls);
+            state.add(assistant);
+            saveCheckpoint(state, checkpoint, listener, "tool_follow_up", null);
+            finishPendingTools(state, executor, listener, checkpoint);
+            if (state.correctionCount > MAX_TOOL_CORRECTIONS) return;
+        }
+    }
+
     private void saveCheckpoint(ToolConversation state, Checkpoint checkpoint, ToolStreamListener listener,
                                 String reason, JsonElement call) throws IOException {
         ToolDebugLog.Phase phase = ToolDebugLog.phase(model, state, "checkpoint", reason, call);
         try {
-            status(listener, "tool_result".equals(reason) ? "正在保存工具结果与会话进度" : "正在保存会话进度");
+            status(listener, "tool_result".equals(reason) ? Lang.text("正在保存工具结果与会话进度", "Saving tool result and conversation progress") : Lang.text("正在保存会话进度", "Saving conversation progress"));
             checkpoint.save();
         } catch (IOException | RuntimeException | LinkageError error) {
             phase.fail(error);
             throw error;
         }
         phase.finish(true);
-        status(listener, "会话进度已保存（" + phase.elapsedMs() + " ms）");
+        status(listener, Lang.text("会话进度已保存", "Progress saved") + elapsed(phase));
     }
 
     private JsonArray prepareContext(ToolConversation state, String system, int maxChars, int recentGroups,
@@ -269,7 +271,7 @@ public class LLMService {
         int summaries = state.summaryCalls;
         JsonArray messages;
         try {
-            status(listener, "正在整理模型上下文");
+            status(listener, Lang.text("正在整理模型上下文", "Preparing model context"));
             messages = ConversationContext.prepare(state, system, maxChars, recentGroups, summaryChars,
                     prompt -> summarizeContext(prompt, state, listener, summaryChars, iteration, totalIterations));
             phase.number("messageCount", messages.size()).number("contextChars", messages.toString().length())
@@ -279,7 +281,7 @@ public class LLMService {
             throw error;
         }
         phase.finish(true);
-        status(listener, "上下文整理完成（" + phase.elapsedMs() + " ms）");
+        status(listener, Lang.text("上下文整理完成", "Context ready") + elapsed(phase));
         return messages;
     }
 
@@ -289,7 +291,7 @@ public class LLMService {
         phase.number("inputChars", prompt.length());
         String result;
         try {
-            status(listener, "正在调用模型压缩历史上下文");
+            status(listener, Lang.text("正在调用模型压缩历史上下文", "Summarizing earlier messages"));
             result = complete(prompt, 0.0, Math.max(512, summaryChars));
         } catch (IOException error) {
             phase.fail(error);
@@ -301,17 +303,18 @@ public class LLMService {
         boolean ok = result != null && !result.trim().isEmpty();
         phase.number("outputChars", result == null ? 0 : result.length());
         phase.finish(ok);
-        try { status(listener, (ok ? "历史摘要完成" : "历史摘要未生成，将使用安全片段") + "（" + phase.elapsedMs() + " ms）"); }
+        try { status(listener, (ok ? Lang.text("历史摘要完成", "Summary ready") : Lang.text("历史摘要未生成，将使用安全片段", "No summary generated. Using safe excerpts.")) + elapsed(phase)); }
         catch (IOException error) { throw new java.io.UncheckedIOException(error); }
         return result;
     }
 
-    private JsonObject timedModelRequest(JsonObject body, ToolConversation state, ToolStreamListener listener) throws IOException {
+    private JsonObject timedModelRequest(JsonObject body, ToolConversation state, ToolStreamListener listener,
+                                         boolean deferContent) throws IOException {
         ToolDebugLog.Phase phase = ToolDebugLog.phase(model, state, "model_request", null, null).flag("streaming", listener != null);
-        RequestTiming timing = listener == null ? null : new RequestTiming(listener, phase);
+        RequestTiming timing = listener == null ? null : new RequestTiming(listener, phase, deferContent);
         JsonObject message;
         try {
-            status(listener, "等待模型响应（第 " + state.iterations + " 轮）");
+            status(listener, Lang.text("等待模型响应（第 ", "Waiting for the model (round ") + state.iterations + Lang.text(" 轮）", ")"));
             message = requestToolMessage(body, timing);
             JsonArray calls = message == null ? null : getToolCalls(message);
             phase.number("toolCallCount", calls == null ? 0 : calls.size());
@@ -320,7 +323,7 @@ public class LLMService {
             throw error;
         }
         phase.finish(message != null);
-        status(listener, "模型响应完成（" + phase.elapsedMs() + " ms）");
+        status(listener, Lang.text("模型响应完成", "Model response complete") + elapsed(phase));
         return message;
     }
 
@@ -328,13 +331,22 @@ public class LLMService {
         if (listener != null) listener.onStatus(message);
     }
 
+    private static String elapsed(ToolDebugLog.Phase phase) {
+        return Lang.text("（", " (") + phase.elapsedMs() + Lang.text(" ms）", " ms)");
+    }
+
     private static final class RequestTiming implements ToolStreamListener {
         private final ToolStreamListener delegate;
         private final ToolDebugLog.Phase phase;
+        private final boolean deferContent;
         private boolean response;
         private boolean output;
 
-        RequestTiming(ToolStreamListener delegate, ToolDebugLog.Phase phase) { this.delegate = delegate; this.phase = phase; }
+        RequestTiming(ToolStreamListener delegate, ToolDebugLog.Phase phase, boolean deferContent) {
+            this.delegate = delegate;
+            this.phase = phase;
+            this.deferContent = deferContent;
+        }
 
         @Override public void onModelResponse(boolean hasOutput) {
             if (!response) {
@@ -351,11 +363,27 @@ public class LLMService {
         }
         @Override public void onContentDelta(String text) throws IOException {
             if (text != null && !text.isEmpty()) onModelResponse(true);
-            delegate.onContentDelta(text);
+            if (!deferContent) delegate.onContentDelta(text);
         }
         @Override public void onStatus(String text) throws IOException { delegate.onStatus(text); }
         @Override public void onToolCallStarted(String name) throws IOException { delegate.onToolCallStarted(name); }
         @Override public void onToolCallFinished(String name, JsonObject result) throws IOException { delegate.onToolCallFinished(name, result); }
+    }
+
+    /** Dedicated untracked transport for the short-lived player RAG agent. */
+    protected JsonObject requestRagAgentMessage(JsonArray messages, JsonArray tools, long deadlineNanos) throws IOException {
+        JsonObject body = new JsonObject();
+        body.addProperty("model", model);
+        body.addProperty("temperature", 0.0);
+        body.addProperty("max_tokens", 500);
+        body.add("messages", messages);
+        body.add("tools", tools);
+        body.addProperty("tool_choice", "auto");
+        JsonObject response = HttpJsonClient.postBoundedJson(baseUrl + "/chat/completions", apiKey, body, deadlineNanos);
+        JsonArray choices = response.getAsJsonArray("choices");
+        if (choices == null || choices.size() == 0) return null;
+        checkFinishReason(str(choices.get(0).getAsJsonObject(), "finish_reason"));
+        return firstMessage(response);
     }
 
     /** Transport seam used by deterministic tests. No partial streaming calls are executable. */
@@ -384,14 +412,14 @@ public class LLMService {
             throw e;
         }
         TokenUsageStore.record(model, usage[0], true, (System.nanoTime() - started) / 1_000_000L, lastResponse[0], null);
-        if (!acc.done) throw new IOException("模型流式响应中断，未执行不完整的工具调用");
+        if (!acc.done) throw new IOException(Lang.text("模型流式响应中断，未执行不完整的工具调用", "Model stream interrupted. Incomplete calls were not executed."));
         checkFinishReason(acc.finishReason);
         return acc.toAssistantMessage();
     }
 
     private static void checkFinishReason(String reason) throws IOException {
         if ("length".equals(reason) || "content_filter".equals(reason))
-            throw new IOException("模型响应未完整结束: " + reason + "；未执行此批工具调用");
+            throw new IOException(Lang.text("模型响应未完整结束: ", "Incomplete model response: ") + reason + Lang.text("；未执行此批工具调用", ". Skipped this batch of tools."));
     }
 
     private void finishPendingTools(ToolConversation state, ToolExecutor executor,
@@ -404,9 +432,10 @@ public class LLMService {
         if (assistantIndex < 0) return;
         JsonArray calls = getToolCalls(state.messages.get(assistantIndex).getAsJsonObject());
         if (calls == null) return;
+        boolean correctionCounted = false;
         for (JsonElement call : calls) {
             String id = str(call.getAsJsonObject(), "id");
-            if (id == null || id.isEmpty()) throw new IOException("工具调用缺少 id，无法可靠恢复");
+            if (id == null || id.isEmpty()) throw new IOException(Lang.text("工具调用缺少 id，无法可靠恢复", "Cannot resume a tool call without an ID"));
             boolean completed = false;
             for (int j = assistantIndex + 1; j < state.messages.size(); j++) {
                 JsonObject message = state.messages.get(j).getAsJsonObject();
@@ -430,7 +459,7 @@ public class LLMService {
                     if (debug != null) debug.failed(error);
                 }
                 result = toolMessage(id, recovered == null
-                        ? errorJson("上次调用执行结果未知，禁止直接重放。请核查当前配置和确认项，再决定是否生成新预览。") : recovered);
+                        ? errorJson(Lang.text("上次调用执行结果未知，禁止直接重放。请核查当前配置和确认项，再决定是否生成新预览。", "The previous outcome is unknown. Do not replay the call. Verify current settings and pending confirmations before requesting another preview.")) : recovered);
             } else {
                 try { result = runToolCall(executor, call, debug); }
                 catch (LinkageError error) {
@@ -438,20 +467,29 @@ public class LLMService {
                     throw error;
                 }
             }
+            JsonObject feedback = parseToolResult(result);
+            if (feedback.has("retryable") && feedback.get("retryable").getAsBoolean()) {
+                // All errors in this batch reach the model together in the next round.
+                if (!correctionCounted) {
+                    state.correctionCount++;
+                    correctionCounted = true;
+                }
+                if (state.correctionCount > MAX_TOOL_CORRECTIONS) {
+                    feedback.addProperty("retryable", false);
+                    feedback.addProperty("correction_limit", true);
+                    result = toolMessage(id, feedback);
+                }
+            }
             if (debug != null) debug.finish(result);
             state.add(result);
             state.startedCalls.remove(id);
             saveCheckpoint(state, checkpoint, listener, "tool_result", call);
-            if (listener != null) listener.onToolCallFinished(name == null ? "unknown" : name, parseToolResult(result));
+            if (listener != null) listener.onToolCallFinished(name == null ? "unknown" : name, feedback);
         }
     }
 
     private static boolean isReadOnlyTool(String name) {
-        return "list_plugin_yaml".equals(name) || "list_yaml_keys".equals(name) || "get_yaml_value".equals(name)
-                || "search_yaml_keys".equals(name) || "list_plugins".equals(name) || "search_plugins".equals(name)
-                || "get_plugin_metadata".equals(name) || "find_plugin_files".equals(name)
-                || "search_yaml_values".equals(name) || "read_yaml_snippet".equals(name)
-                || "search_config".equals(name) || "search_file_content".equals(name) || "read_yaml_lines".equals(name);
+        return "search_config".equals(name) || "read_skill".equals(name);
     }
 
     /** Close incomplete groups before a new user request or control-event message is appended. */
@@ -469,34 +507,10 @@ public class LLMService {
             JsonArray calls = getToolCalls(state.messages.get(lastAssistant).getAsJsonObject());
             if (calls != null) for (JsonElement call : calls) {
                 String id = str(call.getAsJsonObject(), "id");
-                if (!answered.contains(id)) state.add(toolMessage(id, errorJson("任务中断，调用未完成或结果未知；请核查后再操作。")));
+                if (!answered.contains(id)) state.add(toolMessage(id, errorJson(Lang.text("任务中断，调用未完成或结果未知；请核查后再操作。", "Interrupted call. Verify the outcome before taking further action."))));
             }
         }
         state.startedCalls.clear();
-    }
-
-    private static void appendSafeHistory(JsonArray messages, JsonArray history) {
-        if (history == null) {
-            return;
-        }
-        for (JsonElement el : history) {
-            if (!el.isJsonObject()) {
-                continue;
-            }
-            JsonObject m = el.getAsJsonObject();
-            String role = str(m, "role");
-            if (!"user".equals(role) && !"assistant".equals(role)) {
-                continue;
-            }
-            String content = contentOf(m);
-            if (content == null) {
-                continue;
-            }
-            JsonObject copy = new JsonObject();
-            copy.addProperty("role", role);
-            copy.addProperty("content", content);
-            messages.add(copy);
-        }
     }
 
     /**
@@ -523,38 +537,41 @@ public class LLMService {
             JsonObject fn = call.has("function") && call.get("function").isJsonObject()
                     ? call.getAsJsonObject("function") : null;
             if (fn == null) {
-                result = errorJson("tool_call 缺少 function");
+                result = errorJson(Lang.text("tool_call 缺少 function", "Missing function in tool_call"));
             } else {
                 String name = str(fn, "name");
-                String argText = str(fn, "arguments");
                 JsonObject args;
                 try {
+                    String argText = str(fn, "arguments");
                     args = (argText == null || argText.trim().isEmpty())
                             ? new JsonObject()
                             : JsonParser.parseString(argText).getAsJsonObject();
                 } catch (Exception pe) {
                     if (debug != null) debug.failed(pe);
-                    args = new JsonObject();
-                    result = errorJson("工具参数不是合法 JSON: " + pe.getMessage());
+                    result = errorJson(Lang.text("工具参数必须是合法的 JSON 对象。", "Tool arguments must be a valid JSON object."));
+                    result.addProperty("error_code", "INVALID_ARGUMENT");
+                    result.addProperty("argument", "arguments");
+                    result.addProperty("hint", Lang.text("请使用双引号并检查括号、逗号及转义，按工具定义重新生成参数。", "Use double quotes and check braces, commas and escaping against the tool schema."));
+                    result.addProperty("retryable", true);
                     return toolMessage(id, result);
                 }
                 if (executor == null) {
-                    result = errorJson("未配置本地工具执行器");
+                    result = errorJson(Lang.text("未配置本地工具执行器", "No tool executor configured"));
                 } else {
                     try {
                         result = executor.execute(name, args);
                         if (result == null) {
-                            result = errorJson("工具返回 null");
+                            result = errorJson(Lang.text("工具返回 null", "The tool returned null"));
                         }
                     } catch (Exception ex) {
                         if (debug != null) debug.failed(ex);
-                        result = errorJson("工具执行失败: " + ex.getMessage());
+                        result = errorJson(Lang.text("工具执行失败: ", "Tool execution failed: ") + ex.getMessage());
                     }
                 }
             }
         } catch (Exception e) {
             if (debug != null) debug.failed(e);
-            result = errorJson("解析 tool_call 失败: " + e.getMessage());
+            result = errorJson(Lang.text("解析 tool_call 失败: ", "Failed to parse tool_call: ") + e.getMessage());
         }
         return toolMessage(id, result);
     }

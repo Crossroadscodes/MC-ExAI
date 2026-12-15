@@ -12,7 +12,9 @@ public final class ToolConversation {
     public String cwd = "";
     public String pendingInput = "";
     public long turnId;
+    public int taskStartMessage = -1;
     public int iterations;
+    transient int correctionCount;
     public int totalIterations;
     public String summary = "";
     public int summaryThrough;

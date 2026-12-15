@@ -108,7 +108,7 @@ public class Commands implements CommandExecutor, TabCompleter {
                             String documents = String.join(", ", answer.getSources());
                             sendSync(sender, Lang.get("command.question-prefix", Config.assistantName, answer.getAnswer()));
                             DataUtils.insertLogAsync(playerName, question, answer.getAnswer(), documents,
-                                    Lang.get("log.source-command"), answer.getStatus());
+                                    Lang.get("log.source-command"), answer.getAnswerMethod(), answer.getStatus());
                         });
                     }
                     return true;

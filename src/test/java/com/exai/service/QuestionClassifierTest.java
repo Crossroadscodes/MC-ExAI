@@ -40,6 +40,21 @@ public class QuestionClassifierTest {
     }
 
     @Test
+    public void recognizesNamedUseQuestionsWithoutCallingTheModel() {
+        QuestionClassifier classifier = new QuestionClassifier(null);
+        assertEquals(QuestionClassifier.Result.QUESTION, classifier.classify("濯清秋有什么用"));
+        assertEquals(QuestionClassifier.Result.QUESTION, classifier.classify("Starfall Seal 有什么用？"));
+    }
+
+    @Test
+    public void sendsVagueOrNonQuestionUsesThroughNormalClassification() {
+        QuestionClassifier classifier = new QuestionClassifier(new StubLlm("false"));
+        assertEquals(QuestionClassifier.Result.NOT_QUESTION, classifier.classify("这个有什么用？"));
+        assertEquals(QuestionClassifier.Result.NOT_QUESTION, classifier.classify("有什么用"));
+        assertEquals(QuestionClassifier.Result.NOT_QUESTION, classifier.classify("我不知道濯清秋有什么用"));
+    }
+
+    @Test
     public void contextualRewriteOnlyAcceptsCompleteStandaloneQuestion() {
         StubLlm llm = new StubLlm("{\"isQuestion\":true,\"standaloneQuestion\":\"如何打开服务器商店？\"}");
         QuestionClassifier.ContextualResult result = new QuestionClassifier(llm)

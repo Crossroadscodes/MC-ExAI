@@ -100,7 +100,7 @@ public class ConversationHistoryGUI {
         lore.add(Lang.get("gui.history-source", entry.getSource() == null ? "" : entry.getSource()));
         lore.add(Lang.get("gui.history-rag-status", entry.getRagStatus().name()));
         if (entry.getRawContext() != null && !entry.getRawContext().trim().isEmpty()) {
-            lore.add("§7原始上下文：");
+            lore.add(Lang.text("§7原始上下文：", "§7Original context:"));
             String[] contextLines = entry.getRawContext().split("\\n");
             for (int i = Math.max(0, contextLines.length - 3); i < contextLines.length; i++) {
                 lore.add("§8" + truncate(contextLines[i], 32));

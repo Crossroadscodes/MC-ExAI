@@ -69,7 +69,6 @@ public class TextContentSearchTest {
             JsonObject result = PluginConfigTool.executeTool("", "search_config", args);
             assertEquals("INVALID_REGEX", result.get("error_code").getAsString());
             assertFalse(result.toString().contains(expression));
-            assertEquals(result, PluginConfigTool.executeTool("", "search_file_content", args));
         }
     }
 
@@ -106,7 +105,8 @@ public class TextContentSearchTest {
         StringBuilder main = new StringBuilder();
         for (int i = 0; i < 60; i++) main.append("# command option\n");
         write("CMI/config.yml", main.toString());
-        write("CMI/settings/Alias.yml", "home: true\n");
+        write("CMI/settings/Alias.yml", "home: true\nalias: home\ncommand: home\n");
+        write("CMI/settings/CommandNames.yml", "unrelated: true\n");
         write("CMI/settings/events/Modules.yml", "password: command-private\ncommand: audit\n");
         write("Other/commands.yml", "command: elsewhere\n");
         File directory = new File(root, "CMI");
@@ -122,8 +122,9 @@ public class TextContentSearchTest {
         assertEquals("CMI/config.yml", firstHits.get(0).getAsJsonObject().get("file").getAsString());
         JsonObject alias = firstHits.get(1).getAsJsonObject();
         assertEquals("CMI/settings/Alias.yml", alias.get("file").getAsString());
-        assertEquals("file_name", alias.get("match_type").getAsString());
-        assertFalse(alias.has("line"));
+        assertEquals("line", alias.get("match_type").getAsString());
+        assertEquals(2, alias.get("line").getAsInt());
+        assertEquals("alias: home", alias.get("text").getAsString());
         assertFalse(first.get("scan_complete").getAsBoolean());
 
         args.add("cursor", first.get("next_cursor"));
@@ -142,6 +143,35 @@ public class TextContentSearchTest {
         catch (TextContentSearch.SearchFailure error) { assertEquals("INVALID_CURSOR", error.code); }
     }
 
+    @Test public void unscopedFileSearchFindsMatchesAcrossPluginsAndPages() throws Exception {
+        write("First/settings/defaults.yml", "mercenary: true\n");
+        write("Other/deep/settings.yml", "label: 佣兵\n");
+        write("Unrelated/config.yml", "enabled: true\n");
+        JsonObject args = new JsonObject();
+        JsonArray keywords = new JsonArray();
+        keywords.add("佣兵");
+        keywords.add("mercenary");
+        args.add("keywords", keywords);
+        args.addProperty("result_mode", "files");
+        args.addProperty("limit", 1);
+        File scope = ConfigPaths.searchScope(root, "", "");
+
+        JsonObject first = TextContentSearch.search(root, scope, args);
+        assertEquals("", first.get("scope").getAsString());
+        assertEquals("First/settings/defaults.yml", first.getAsJsonArray("results")
+                .get(0).getAsJsonObject().get("file").getAsString());
+        assertFalse(first.get("scan_complete").getAsBoolean());
+
+        args.add("cursor", first.get("next_cursor"));
+        JsonObject second = TextContentSearch.search(root, scope, args);
+        assertEquals("Other/deep/settings.yml", second.getAsJsonArray("results")
+                .get(0).getAsJsonObject().get("file").getAsString());
+        args.add("cursor", second.get("next_cursor"));
+        JsonObject last = TextContentSearch.search(root, scope, args);
+        assertTrue(last.get("scan_complete").getAsBoolean());
+        assertEquals(0, last.getAsJsonArray("results").size());
+    }
+
     @Test public void cursorRejectsChangesDifferentQueriesTamperingAndDeletion() throws Exception {
         Path file = write("Example/a.yml", "first: target\nsecond: target\n");
         JsonObject args = query("target"); args.addProperty("limit", 1);
@@ -158,28 +188,109 @@ public class TextContentSearchTest {
         try { search(args); fail(); } catch (TextContentSearch.SearchFailure error) { assertEquals(code, error.code); }
     }
 
-    @Test public void fileAndByteBudgetsYieldContinuationsWithoutMissingFiles() throws Exception {
-        for (int index = 0; index < 5; index++) write("Example/" + index + ".yml", "label: nothing\n");
-        JsonObject args = query("missing");
-        int scanned = 0;
-        int pages = 0;
-        while (true) {
-            JsonObject page = TextContentSearch.search(root, root, TextContentSearch.Request.parse(args), 2, 1_000_000);
-            scanned += page.get("scanned_files").getAsInt();
-            if (!page.has("next_cursor")) break;
-            assertEquals("file_budget", page.get("pause_reason").getAsString());
-            args.add("cursor", page.get("next_cursor")); assertTrue(++pages < 5);
-        }
-        assertEquals(5, scanned);
+    @Test public void nonMatchingFilesDoNotStopSearchAtAHundredFiles() throws Exception {
+        for (int index = 0; index < 120; index++) write("First/" + index + ".yml", "label: nothing\n");
+        write("Last/deep/items.yml", "label: target\n");
+        JsonObject page = search(query("target"));
+        assertEquals(121, page.get("scanned_files").getAsInt());
+        assertEquals(1, page.getAsJsonArray("results").size());
+        assertEquals("Last/deep/items.yml", page.getAsJsonArray("results").get(0).getAsJsonObject().get("file").getAsString());
+        assertTrue(page.get("complete").getAsBoolean());
+        assertFalse(page.has("next_cursor"));
+    }
+
+    @Test public void optionalRipgrepOnlyPrefiltersAndKeepsJavaValidationAndPagination() throws Exception {
+        write("Example/a.yml", "password: private-marker\n");
+        write("Example/b.YAML", "label: -FLAG\nstaged: more\n");
+        write("Example/c.yml", "label: -flag\nother: nothing\n");
+        write("Example/d.txt", "label: -flag\n");
+        write("Example/e.yml", "label: nothing\n");
+        JsonObject args = query("-flag");
+        args.addProperty("result_mode", "files");
+        args.addProperty("limit", 1);
+        TextContentSearch.Request request = TextContentSearch.Request.parse(args);
+        JsonObject baseline = TextContentSearch.search(root, root, request);
+        JsonObject accelerated = TextContentSearch.searchForAdmin(root, root, request, "rg");
+        org.junit.Assume.assumeTrue("ripgrep is not available", "ripgrep_prefilter".equals(accelerated.get("search_backend").getAsString()));
+        assertEquals(baseline.get("results"), accelerated.get("results"));
+        assertEquals("Example/b.YAML", accelerated.getAsJsonArray("results").get(0).getAsJsonObject().get("file").getAsString());
+        assertEquals("result_limit", accelerated.get("pause_reason").getAsString());
+        args.add("cursor", accelerated.get("next_cursor"));
+        JsonObject next = TextContentSearch.searchForAdmin(root, root, TextContentSearch.Request.parse(args), "rg");
+        assertEquals("java", next.get("search_backend").getAsString());
+        assertEquals("Example/c.yml", next.getAsJsonArray("results").get(0).getAsJsonObject().get("file").getAsString());
+
+        JsonObject secret = TextContentSearch.searchForAdmin(root, root, TextContentSearch.Request.parse(query("private-marker")), "rg");
+        assertEquals("ripgrep_prefilter", secret.get("search_backend").getAsString());
+        assertEquals(0, secret.getAsJsonArray("results").size());
+        assertFalse(secret.toString().contains("private-marker"));
+    }
+
+    @Test public void missingRipgrepFallsBackToJava() throws Exception {
+        write("Example/settings.yml", "label: target\n");
+        String unavailable = new File(root, "unavailable-rg").getAbsolutePath();
+        JsonObject page = TextContentSearch.searchForAdmin(root, root, TextContentSearch.Request.parse(query("target")), unavailable);
+        assertEquals("java", page.get("search_backend").getAsString());
+        assertEquals(1, page.getAsJsonArray("results").size());
+    }
+
+    @Test public void listsYamlPathsWithoutParsingContentsAndCanThenSearchTheSelectedPlugin() throws Exception {
+        write("MythicMobs/items/invalid.yml", "feature: [\n");
+        write("MythicMobs/items/nested/gear.YAML", "feature: expedition\n");
+        write("MythicMobs/items/readme.txt", "feature: expedition\n");
+        write("Other/config.yml", "feature: expedition\n");
+        JsonObject args = query("items");
+        args.addProperty("limit", 1);
+        JsonObject first = TextContentSearch.listFiles(root, root, TextContentSearch.Request.parseListing(args));
+        assertEquals("MythicMobs/items/invalid.yml", first.getAsJsonArray("files").get(0).getAsString());
+        assertFalse(first.get("scan_complete").getAsBoolean());
+        args.add("cursor", first.get("next_cursor"));
+        JsonObject second = TextContentSearch.listFiles(root, root, TextContentSearch.Request.parseListing(args));
+        assertEquals("MythicMobs/items/nested/gear.YAML", second.getAsJsonArray("files").get(0).getAsString());
+        assertTrue(second.get("scan_complete").getAsBoolean());
+
+        try { search(args); fail(); }
+        catch (TextContentSearch.SearchFailure error) { assertEquals("INVALID_CURSOR", error.code); }
+
+        File plugin = new File(root, "MythicMobs");
+        JsonObject listing = TextContentSearch.listFiles(root, plugin, TextContentSearch.Request.parseListing(new JsonObject()));
+        assertEquals(2, listing.getAsJsonArray("files").size());
+        JsonObject scoped = TextContentSearch.search(root, plugin, query("expedition"));
+        assertEquals(1, scoped.getAsJsonArray("results").size());
+        assertEquals("MythicMobs/items/nested/gear.YAML",
+                scoped.getAsJsonArray("results").get(0).getAsJsonObject().get("file").getAsString());
+    }
+
+    @Test public void byteBudgetYieldsContinuationsWithinAFile() throws Exception {
         write("Example/0.yml", "first: target\nsecond: target\nthird: target\n");
-        args = query("target");
-        JsonObject first = TextContentSearch.search(root, new File(root, "Example/0.yml"), TextContentSearch.Request.parse(args), 100, 10);
+        JsonObject args = query("target");
+        JsonObject first = TextContentSearch.search(root, new File(root, "Example/0.yml"), TextContentSearch.Request.parse(args), 10L);
         assertEquals("byte_budget", first.get("pause_reason").getAsString());
         assertEquals(1, first.getAsJsonArray("results").size());
         args.add("cursor", first.get("next_cursor"));
-        JsonObject next = TextContentSearch.search(root, new File(root, "Example/0.yml"), TextContentSearch.Request.parse(args), 100, 1000);
+        JsonObject next = TextContentSearch.search(root, new File(root, "Example/0.yml"), TextContentSearch.Request.parse(args), 1000L);
         assertEquals(2, next.getAsJsonArray("results").size());
         assertTrue(next.get("complete").getAsBoolean());
+    }
+
+    @Test public void fileModeStopsOnMatchingFilesAndOffersAContinuation() throws Exception {
+        write("First/a.yml", "label: nothing\n");
+        write("First/b.yml", "label: nothing\n");
+        write("First/c.yml", "first: target\nsecond: target\n");
+        write("First/d.yml", "first: target\n");
+        write("Last/items.yml", "first: target\n");
+        JsonObject args = query("target");
+        args.addProperty("result_mode", "files");
+        args.addProperty("limit", 2);
+        JsonObject first = search(args);
+        assertEquals(4, first.get("scanned_files").getAsInt());
+        assertEquals(2, first.get("matched_files").getAsInt());
+        assertEquals("result_limit", first.get("pause_reason").getAsString());
+        assertFalse(first.get("scan_complete").getAsBoolean());
+        args.add("cursor", first.get("next_cursor"));
+        JsonObject next = search(args);
+        assertTrue(next.get("scan_complete").getAsBoolean());
+        assertEquals("Last/items.yml", next.getAsJsonArray("results").get(0).getAsJsonObject().get("file").getAsString());
     }
 
     @Test public void earlyExitDoesNotParseLaterFilesAndZeroWidthMatchesOncePerLine() throws Exception {
@@ -254,16 +365,10 @@ public class TextContentSearchTest {
         started = System.nanoTime();
         JsonObject warm = search(args);
         long warmMs = (System.nanoTime() - started) / 1_000_000L;
-        YamlContentSearch.clearCache();
-        started = System.nanoTime();
-        JsonObject structured = YamlContentSearch.search(root, root, args, false);
-        long structuredMs = (System.nanoTime() - started) / 1_000_000L;
         assertEquals(1, cold.get("parsed_files").getAsInt());
         assertEquals(0, warm.get("parsed_files").getAsInt());
-        assertEquals(81, structured.get("cache_misses").getAsInt());
         assertEquals(cold.get("results"), warm.get("results"));
         System.out.println("Search benchmark (parse-cache cold/warm): raw=" + coldMs + "/" + warmMs
-                + "ms, structured-cold=" + structuredMs + "ms, parsed=1/0/81, bytes=" + cold.get("scanned_bytes").getAsLong());
-        YamlContentSearch.clearCache();
+                + "ms, parsed=1/0, bytes=" + cold.get("scanned_bytes").getAsLong());
     }
 }

@@ -18,10 +18,9 @@ public class PluginConfigToolTest {
     @Test
     public void registryPreservesNamesOrderAndSchemas() {
         List<String> names = PluginConfigTool.toolNames();
-        assertEquals(Arrays.asList("list_plugin_yaml", "list_plugins", "search_plugins", "get_plugin_metadata",
-                "find_plugin_files", "propose_yaml_set", "search_config"), names);
+        assertEquals(Arrays.asList("propose_yaml_set", "search_config"), names);
         JsonArray schemas = PluginConfigTool.toolSchemas();
-        assertEquals(7, schemas.size());
+        assertEquals(2, schemas.size());
         assertEquals(names.size(), new HashSet<>(names).size());
         for (int i = 0; i < names.size(); i++) {
             String name = names.get(i);
@@ -48,21 +47,9 @@ public class PluginConfigToolTest {
         PluginConfigTool.toolSchemas().get(0).getAsJsonObject().remove("function");
         PluginConfigTool.toolNames().clear();
         assertEquals(expected, PluginConfigTool.toolSchema("propose_yaml_set"));
-        assertEquals(7, PluginConfigTool.toolNames().size());
+        assertEquals(2, PluginConfigTool.toolNames().size());
     }
 
-    @Test
-    public void searchSchemasDescribeBatchPagingScopesAndMultipleKeywords() {
-        for (String name : Arrays.asList("search_yaml_keys", "search_yaml_values")) {
-            JsonObject properties = PluginConfigTool.toolSchema(name).getAsJsonObject("function")
-                    .getAsJsonObject("parameters").getAsJsonObject("properties");
-            for (String key : Arrays.asList("directory", "keywords", "match_mode", "file_offset", "file_limit", "offset", "limit", "per_file_limit")) {
-                assertTrue(properties.has(key));
-            }
-            assertEquals("string", properties.getAsJsonObject("keywords").getAsJsonObject("items").get("type").getAsString());
-        }
-        assertTrue(PluginConfigTool.toolSchema("search_yaml_values").toString().contains("include_comments"));
-    }
 
     @Test
     public void rawSearchSchemaAndPromptDefineRegexAndSingleCursorWorkflow() {
@@ -72,9 +59,13 @@ public class PluginConfigToolTest {
                 "keyword", "keywords", "regex", "case_sensitive", "match_mode", "result_mode", "limit", "cursor")) {
             assertTrue(properties.has(key));
         }
-        assertEquals(JsonParser.parseString("[\"search\",\"read_lines\",\"get_value\"]"),
+        assertEquals(JsonParser.parseString("[\"list_files\",\"search\",\"read_lines\",\"get_value\"]"),
                 properties.getAsJsonObject("action").getAsJsonArray("enum"));
         assertFalse(properties.has("offset"));
+        JsonObject limit = properties.getAsJsonObject("limit");
+        assertEquals(30, limit.get("default").getAsInt());
+        assertEquals(100, limit.get("maximum").getAsInt());
+        assertTrue(function.get("description").getAsString().contains("Use limit=30 for normal searches"));
         String prompt = PluginConfigTool.buildSystemPrompt("");
         assertTrue(prompt.contains("只用 search_config"));
         assertTrue(prompt.contains("action=read_lines"));
@@ -84,35 +75,82 @@ public class PluginConfigToolTest {
     }
 
     @Test
-    public void legacyYamlToolsRemainExecutableButAreAbsentFromDiscoveryAndPrompt() {
-        List<String> visible = PluginConfigTool.toolNames();
+    public void promptLocatesPathsBeforeSearchingContent() {
+        String prompt = PluginConfigTool.buildSystemPrompt("CurrentPlugin");
+        assertTrue(prompt.contains("先用 action=list_files"));
+        assertTrue(prompt.contains("文件名不足以确认范围时，必须用 search_config 从 plugins/ 根目录递归搜索"));
+        assertTrue(prompt.contains("result_mode=files、match_mode=any、limit=30"));
+        assertFalse(prompt.contains("limit=100"));
+        assertTrue(prompt.contains("省略 directory 和 file"));
+        assertTrue(prompt.contains("禁止先猜插件名"));
+        assertTrue(prompt.contains("用户给出的名字未解析到目录时"));
+        String description = PluginConfigTool.toolSchema("search_config").getAsJsonObject("function")
+                .get("description").getAsString();
+        assertTrue(description.contains("Use action=list_files to find YAML paths recursively without reading contents"));
+    }
+
+    @Test
+    public void retiredToolsAreAbsentFromRegistryAndCannotExecute() {
         String prompt = PluginConfigTool.buildSystemPrompt("");
-        JsonArray schemas = PluginConfigTool.toolSchemas();
-        for (String name : Arrays.asList("list_yaml_keys", "search_yaml_keys", "search_yaml_values",
+        for (String name : Arrays.asList("list_plugins", "list_plugin_yaml", "list_plugins_yml", "search_plugins", "get_plugin_metadata",
+                "find_plugin_files", "list_yaml_keys", "search_yaml_keys", "search_yaml_values",
                 "search_file_content", "read_yaml_snippet", "read_yaml_lines", "get_yaml_value")) {
-            assertFalse(visible.contains(name));
-            assertTrue(PluginConfigTool.hasTool(name));
-            assertNotNull(PluginConfigTool.toolSchema(name));
+            assertFalse(PluginConfigTool.hasTool(name));
+            assertNull(PluginConfigTool.toolSchema(name));
             assertFalse(prompt.contains(name));
-            for (JsonElement schema : schemas) assertNotEquals(name, schema.getAsJsonObject().getAsJsonObject("function").get("name").getAsString());
-            assertFailure(PluginConfigTool.executeTool(ToolContext.anonymous(), name, new JsonObject()), "INVALID_ARGUMENT");
+            assertFailure(PluginConfigTool.executeTool(ToolContext.anonymous(), name, new JsonObject()), "TOOL_NOT_FOUND");
         }
-        assertTrue(visible.contains("search_config"));
-        assertTrue(visible.contains("propose_yaml_set"));
     }
 
     @Test
     public void unifiedToolValidatesActionAndActionSpecificArguments() {
-        for (String arguments : Arrays.asList(
-                "{\"action\":\"unknown\"}", "{\"action\":7}", "{\"action\":\"read_lines\"}",
-                "{\"action\":\"read_lines\",\"file\":\"example.yml\"}",
-                "{\"action\":\"read_lines\",\"file\":\"example.yml\",\"start_line\":1.5}",
-                "{\"action\":\"read_lines\",\"file\":\"example.yml\",\"start_line\":1,\"line_count\":101}",
-                "{\"action\":\"get_value\",\"file\":\"example.yml\"}",
-                "{\"action\":\"get_value\",\"file\":\"example.yml\",\"path\":false}")) {
-            assertFailure(PluginConfigTool.executeTool(ToolContext.anonymous(), "search_config",
-                    JsonParser.parseString(arguments).getAsJsonObject()), "INVALID_ARGUMENT");
+        String[][] cases = {
+                {"{\"action\":\"unknown\"}", "action"},
+                {"{\"action\":7}", "action"},
+                {"{\"action\":\"list_files\",\"file\":\"example.yml\"}", "file"},
+                {"{\"action\":\"list_files\",\"directory\":false}", "directory"},
+                {"{\"action\":\"read_lines\"}", "file"},
+                {"{\"action\":\"read_lines\",\"file\":\"example.yml\"}", "start_line"},
+                {"{\"action\":\"read_lines\",\"file\":\"example.yml\",\"start_line\":1.5}", "start_line"},
+                {"{\"action\":\"read_lines\",\"file\":\"example.yml\",\"start_line\":1,\"line_count\":101}", "line_count"},
+                {"{\"action\":\"get_value\",\"file\":\"example.yml\"}", "path"},
+                {"{\"action\":\"get_value\",\"file\":\"example.yml\",\"path\":false}", "path"},
+                {"{\"keyword\":\"foo\",\"limit\":101}", "limit"},
+                {"{\"keyword\":\"foo\",\"directory\":false}", "directory"}
+        };
+        for (String[] testCase : cases) {
+            JsonObject result = PluginConfigTool.executeTool(ToolContext.anonymous(), "search_config",
+                    JsonParser.parseString(testCase[0]).getAsJsonObject());
+            assertFailure(result, "INVALID_ARGUMENT");
+            assertEquals(testCase[1], result.get("argument").getAsString());
         }
+    }
+
+    @Test
+    public void keywordOverflowsReportCountsWithoutEchoingSearchTerms() throws Exception {
+        JsonObject args = new JsonObject();
+        JsonArray keywords = new JsonArray();
+        for (int i = 0; i < 10; i++) keywords.add("private-search-term-" + i);
+        args.add("keywords", keywords);
+        args.addProperty("keyword", "private-search-term-0");
+        assertEquals(10, TextContentSearch.Request.parse(args).terms.size());
+
+        args.addProperty("keyword", "extra-private-search-term");
+        JsonObject merged = PluginConfigTool.executeTool("", "search_config", args);
+        assertKeywordOverflow(merged, 11);
+
+        for (int i = 0; i < 4; i++) keywords.add("private-search-term-0");
+        JsonObject array = PluginConfigTool.executeTool("", "search_config", args);
+        assertKeywordOverflow(array, 14);
+    }
+
+    private static void assertKeywordOverflow(JsonObject result, int actualCount) {
+        assertFailure(result, "INVALID_ARGUMENT");
+        assertEquals("keywords", result.get("argument").getAsString());
+        assertEquals(actualCount, result.get("actual_count").getAsInt());
+        assertEquals(10, result.get("max_count").getAsInt());
+        assertTrue(result.get("error").getAsString().contains("实际收到 " + actualCount + " 项"));
+        assertFalse(result.toString().contains("private-search-term"));
     }
 
     @Test
@@ -126,9 +164,7 @@ public class PluginConfigToolTest {
 
     @Test
     public void missingArgumentsFailBeforeBukkitAccess() {
-        for (String name : Arrays.asList("list_yaml_keys", "get_yaml_value", "search_yaml_keys",
-                "search_plugins", "get_plugin_metadata", "search_yaml_values", "read_yaml_snippet",
-                "propose_yaml_set", "search_file_content", "search_config")) {
+        for (String name : Arrays.asList("propose_yaml_set", "search_config")) {
             assertFailure(PluginConfigTool.executeTool((ToolContext) null, name, null), "INVALID_ARGUMENT");
         }
     }
@@ -139,7 +175,7 @@ public class PluginConfigToolTest {
         JsonObject secret = new JsonObject();
         secret.addProperty("token", "private-value");
         args.add("file", secret);
-        JsonObject result = PluginConfigTool.executeTool(ToolContext.anonymous(), "list_yaml_keys", args);
+        JsonObject result = PluginConfigTool.executeTool(ToolContext.anonymous(), "search_config", args);
         assertFailure(result, "INVALID_ARGUMENT");
         assertFalse(result.toString().contains("private-value"));
     }

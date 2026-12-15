@@ -1,12 +1,12 @@
 package com.exai.web;
 
+import com.exai.i18n.Lang;
+
 import com.exai.ExAI;
 import com.exai.config.Config;
 import com.exai.web.tool.ToolContext;
 import com.exai.web.tool.ToolDefinition;
 import com.exai.web.tool.ToolHandler;
-import com.exai.entity.PluginDescriptionEntry;
-import com.exai.manager.PluginDescriptionManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -16,27 +16,21 @@ import com.google.gson.JsonPrimitive;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.plugin.Plugin;
-import org.bukkit.plugin.PluginDescriptionFile;
 
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
 
 /**
  * 给 Web CLI 的大模型 function calling 使用的配置工具。
@@ -46,10 +40,9 @@ import java.util.jar.JarFile;
  */
 public final class PluginConfigTool {
 
+    static final int SEARCH_CONTEXT_RADIUS = 3;
+    private static final int DEFAULT_LINE_COUNT = SEARCH_CONTEXT_RADIUS * 2 + 1;
     private static final long MAX_READ_BYTES = 2_000_000L;
-    private static final int MAX_LIST_ENTRIES = 200;
-    private static final int MAX_PLUGIN_RESULTS = 20;
-    private static final int MAX_SNIPPETS = 10;
     private static final int MAX_SNIPPET_CHARS = 8000;
     private static final long PENDING_TTL_MS = 10L * 60L * 1000L;
     private static final Map<String, PendingChange> PENDING = new LinkedHashMap<>();
@@ -58,87 +51,12 @@ public final class PluginConfigTool {
     private static final List<AppliedChange> APPLIED = new ArrayList<>();
     private static boolean appliedLoaded;
 
-    private static final List<String> COMPATIBILITY_TOOLS = Collections.unmodifiableList(Arrays.asList(
-            "list_yaml_keys", "search_yaml_keys", "search_yaml_values", "search_file_content",
-            "read_yaml_snippet", "read_yaml_lines", "get_yaml_value"));
-
     private static final Map<String, ToolDefinition> TOOL_DEFINITIONS = buildToolDefinitions();
 
     private PluginConfigTool() {}
 
     private static Map<String, ToolDefinition> buildToolDefinitions() {
         Map<String, ToolDefinition> tools = new LinkedHashMap<>();
-        register(tools, tool("list_plugin_yaml",
-                "List directories and YAML files under the Minecraft plugins directory. Paths are relative to plugins/.",
-                objProps(
-                        prop("path", "string", "Directory path relative to plugins/. Empty means plugins root or current cwd.")),
-                new String[]{}),
-                (context, args) -> listPluginYaml(context.getCwd(), args));
-        register(tools, tool("list_yaml_keys",
-                "List immediate child keys under a YAML section. Scalar previews are masked for secret-looking keys.",
-                objProps(
-                        prop("file", "string", "YAML file path relative to plugins/."),
-                        prop("path", "string", "YAML section path. Empty or omitted means root.")),
-                new String[]{"file"}),
-                (context, args) -> listYamlKeys(context.getCwd(), args));
-        register(tools, tool("get_yaml_value",
-                "Get a YAML value by path. Secret-looking paths are masked.",
-                objProps(
-                        prop("file", "string", "YAML file path relative to plugins/."),
-                        prop("path", "string", "YAML key path.")),
-                new String[]{"file", "path"}),
-                (context, args) -> getYamlValue(context.getCwd(), args));
-        register(tools, tool("search_yaml_keys",
-                "Search YAML keys and file names with ranked, diversified results. Supply keyword or keywords. Uses file batches and result pages; exhaust next_offset in the same batch before following next_file_offset with offset=0. Reports skipped files and scan completion.",
-                searchProperties(false),
-                new String[]{}),
-                (context, args) -> searchYamlKeys(context.getCwd(), args));
-        register(tools, tool("list_plugins",
-                "List plugin JARs found directly under plugins/, including plugins that are not currently loaded. Each result includes loaded to indicate runtime state. Use this first for fuzzy Chinese plugin names so the model can choose the closest candidate.",
-                objProps(prop("include_disabled", "boolean", "Whether to include disabled plugin-description entries.")),
-                new String[]{}),
-                (context, args) -> listPlugins(args));
-        register(tools, tool("search_plugins",
-                "Search installed/scanned plugins by fuzzy name, description, command names/descriptions, and data folder.",
-                objProps(
-                        prop("query", "string", "Fuzzy plugin name or description keyword, e.g. 远征, expedition, quest."),
-                        prop("include_disabled", "boolean", "Whether to include disabled plugin-description entries.")),
-                new String[]{"query"}),
-                (context, args) -> searchPlugins(args));
-        register(tools, tool("get_plugin_metadata",
-                "Get metadata and likely YAML config files for one installed/scanned plugin.",
-                objProps(prop("name", "string", "Plugin name or close candidate name.")),
-                new String[]{"name"}),
-                (context, args) -> getPluginMetadata(args));
-        register(tools, tool("find_plugin_files",
-                "Find plugin data-folder files by plugin/folder name and optional keyword. Searches from plugins root.",
-                objProps(
-                        prop("plugin", "string", "Plugin name or folder name."),
-                        prop("keyword", "string", "Optional file/path keyword."),
-                        prop("yaml_only", "boolean", "Return only .yml/.yaml files.")),
-                new String[]{}),
-                (context, args) -> findPluginFiles(args));
-        register(tools, tool("search_yaml_values",
-                "Search complete YAML scalar/list/map values, keys and file names, never truncated previews. Secret values are excluded. Optionally search raw comments. Supply keyword or keywords. Exhaust next_offset in the same file batch before following next_file_offset with offset=0. Reports ranked, diversified results, scan counts, cache hits and skipped files.",
-                searchProperties(true),
-                new String[]{}),
-                (context, args) -> searchYamlValues(context.getCwd(), args));
-        register(tools, tool("read_yaml_snippet",
-                "Read limited raw YAML snippets around a keyword or key path, preserving comments with secrets redacted.",
-                objProps(
-                        prop("file", "string", "YAML file path relative to plugins/."),
-                        prop("keyword", "string", "Optional raw text keyword to search, including comments."),
-                        prop("path", "string", "Optional YAML key path; last segment is used as a key hint."),
-                        prop("context_lines", "integer", "Number of lines before/after each match, 0-10.")),
-                new String[]{"file"}),
-                (context, args) -> readYamlSnippet(context.getCwd(), args));
-        register(tools, tool("read_yaml_lines",
-                "Read a bounded range of raw YAML lines, including comments. Use next_line to continue.",
-                objProps(prop("file", "string", "YAML file path relative to plugins/."),
-                        prop("start_line", "integer", "First line, starting at 1."),
-                        prop("line_count", "integer", "Number of lines, 1-100; defaults to 50.")),
-                new String[]{"file", "start_line"}),
-                (context, args) -> readYamlLines(context.getCwd(), args));
         JsonObject proposeProps = objProps(
                 prop("file", "string", "YAML file path relative to plugins/."),
                 prop("path", "string", "YAML key path to change."),
@@ -150,12 +68,17 @@ public final class PluginConfigTool {
                 proposeProps,
                 new String[]{"file", "path"}),
                 (context, args) -> proposeYamlSet(context.getCwd(), args, context.getSessionId(), context.getTurnId()));
-        register(tools, tool("search_file_content",
-                "Compatibility entry for saved calls. New searches use search_config with the same arguments.",
-                textSearchProperties(), new String[]{}),
-                (context, args) -> searchConfig(args));
         register(tools, tool("search_config",
-                "Search and read YAML configuration. For plugin-wide questions, start with action=search, the plugin's directory, result_mode=files, and keyword or keywords. Omit file to scan every subdirectory. Files mode returns one match per YAML file. Follow next_cursor with identical scope and matching arguments before summarizing coverage. For line searches use result_mode=lines (default). action=read_lines requires file and start_line and returns masked context with next_line for pagination. action=get_value requires file and path for an exact key. Verify the exact key and current value before proposing edits.",
+                "Find, search and read YAML configuration. Use action=list_files to find YAML paths recursively without reading contents. "
+                        + "Path filters keyword and keywords are optional. For content discovery with no confirmed scope, use action=search, "
+                        + "result_mode=files, and omit directory and file to recursively search all of plugins/. "
+                        + "For an identified plugin, set directory to its confirmed data directory and omit file to search all its subdirectories. "
+                        + "Use limit=" + TextContentSearch.DEFAULT_RESULT_LIMIT + " for normal searches. Files mode returns the first matching "
+                        + "content line per YAML file and stops at limit matched files. "
+                        + "When pause_reason=result_limit, use next_cursor with the same scope and matching arguments only if you need more matches. "
+                        + "For line searches use result_mode=lines (default). "
+                        + "action=read_lines requires file and start_line and returns masked context with next_line for pagination. "
+                        + "action=get_value requires file and path for an exact key. Verify the exact key and current value before proposing edits.",
                 configReadProperties(), new String[]{}),
                 (context, args) -> inspectConfig(args));
         return Collections.unmodifiableMap(tools);
@@ -171,15 +94,13 @@ public final class PluginConfigTool {
     public static JsonArray toolSchemas() {
         JsonArray schemas = new JsonArray();
         for (ToolDefinition definition : TOOL_DEFINITIONS.values()) {
-            if (!COMPATIBILITY_TOOLS.contains(definition.getName())) schemas.add(definition.getSchema());
+            schemas.add(definition.getSchema());
         }
         return schemas;
     }
 
     public static List<String> toolNames() {
-        List<String> names = new ArrayList<>(TOOL_DEFINITIONS.keySet());
-        names.removeAll(COMPATIBILITY_TOOLS);
-        return names;
+        return new ArrayList<>(TOOL_DEFINITIONS.keySet());
     }
 
     public static boolean hasTool(String name) {
@@ -202,11 +123,11 @@ public final class PluginConfigTool {
 
     public static JsonObject executeTool(ToolContext context, String name, JsonObject arguments) {
         ToolDefinition definition = TOOL_DEFINITIONS.get(name);
-        if (definition == null) return error("未知工具: " + name, "TOOL_NOT_FOUND");
+        if (definition == null) return error(Lang.text("未知工具: ", "Unknown tool: ") + name, "TOOL_NOT_FOUND");
         try {
             JsonObject result = definition.execute(context == null ? ToolContext.anonymous() : context,
                     arguments == null ? new JsonObject() : arguments);
-            return result == null ? error("工具返回 null", "EXECUTION_ERROR") : result;
+            return result == null ? error(Lang.text("工具返回 null", "Tool returned null"), "EXECUTION_ERROR") : result;
         } catch (Exception e) {
             return executionError(e);
         }
@@ -218,53 +139,94 @@ public final class PluginConfigTool {
             JsonObject out = error(violation.getMessage(), violation.reason.name());
             out.addProperty("category", violation.reason == ConfigPaths.Reason.SCOPE_MISMATCH ? "path_arguments" : "path_boundary");
             if (violation.reason == ConfigPaths.Reason.SCOPE_MISMATCH) {
-                out.addProperty("hint", "搜索整个插件时只传 directory=CMI，省略 file；查单个文件时使用相对 plugins/ 的完整路径 file=CMI/config.yml。");
+                out.addProperty("hint", Lang.text("搜索整个插件时只传 directory=CMI，省略 file；查单个文件时使用相对 plugins/ 的完整路径 file=CMI/config.yml。", "For a plugin, set directory=CMI and omit file. For one file use the full path relative to plugins/, e.g. file=CMI/config.yml."));
             }
             return out;
         }
         if (e instanceof java.nio.file.AccessDeniedException || e instanceof SecurityException) {
-            return error("操作系统或运行环境拒绝访问，请检查文件及目录读取权限。", "ACCESS_DENIED");
+            return error(Lang.text("操作系统或运行环境拒绝访问，请检查文件及目录读取权限。", "Access denied by the operating system or runtime. Check read permissions."), "ACCESS_DENIED");
         }
         if (e instanceof TextContentSearch.SearchFailure) {
             String code = ((TextContentSearch.SearchFailure) e).code;
-            return error("原文搜索未完成: " + code + "；检查表达式/游标，文件变化时从头搜索。", code);
+            return error(Lang.text("原文搜索未完成: ", "Search incomplete: ") + code + Lang.text("；检查表达式/游标，文件变化时从头搜索。", ". Check the expression and cursor. Restart the search if the file changed."), code);
         }
         if (e instanceof SafeYamlSource.Unavailable) {
             boolean denied = "access_denied".equals(((SafeYamlSource.Unavailable) e).reason);
-            JsonObject out = error(denied ? "操作系统拒绝读取文件，请检查文件及目录权限。" : "无法安全读取 YAML 原文，未返回未脱敏内容",
+            JsonObject out = error(denied ? Lang.text("操作系统拒绝读取文件，请检查文件及目录权限。", "Read access denied. Check file and directory permissions.") : Lang.text("无法安全读取 YAML 原文，未返回未脱敏内容", "Unable to read YAML safely. No unmasked content was returned."),
                     denied ? "ACCESS_DENIED" : "SOURCE_UNAVAILABLE");
             out.addProperty("reason", ((SafeYamlSource.Unavailable) e).reason);
             return out;
         }
         if (e instanceof FileNotFoundException || e instanceof java.nio.file.NoSuchFileException) {
-            return error("YAML 文件不存在或资源已删除", "NOT_FOUND");
+            return error(Lang.text("YAML 文件不存在或资源已删除", "YAML file missing or resource deleted"), "NOT_FOUND");
+        }
+        if (e instanceof ToolArgumentException) {
+            ToolArgumentException argumentError = (ToolArgumentException) e;
+            JsonObject out = error(argumentError.getMessage(), "INVALID_ARGUMENT");
+            out.addProperty("argument", argumentError.argument);
+            if (argumentError.actualCount != null) {
+                out.addProperty("actual_count", argumentError.actualCount);
+                out.addProperty("max_count", argumentError.maxCount);
+            }
+            return out;
         }
         if (e instanceof IllegalArgumentException) {
             // Do not echo exception messages: parsers can include secret argument values.
-            return error("参数无效或缺少必填参数", "INVALID_ARGUMENT");
+            return error(Lang.text("参数无效或缺少必填参数", "Invalid or missing required arguments"), "INVALID_ARGUMENT");
         }
         java.util.logging.Logger.getLogger(PluginConfigTool.class.getName())
-                .log(java.util.logging.Level.WARNING, "工具执行失败", e);
-        return error("工具执行失败，请检查服务器日志或配置", "EXECUTION_ERROR");
+                .log(java.util.logging.Level.WARNING, Lang.text("工具执行失败", "Tool execution failed"), e);
+        return error(Lang.text("工具执行失败，请检查服务器日志或配置", "Tool execution failed. Check server logs and settings."), "EXECUTION_ERROR");
     }
 
     public static String buildSystemPrompt(String cwd) {
         String where = cwd == null || cwd.trim().isEmpty() ? "plugins/" : "plugins/" + cwd;
+        if (Lang.isEnglish()) {
+            return "You are ExAI's Minecraft YAML configuration assistant. Respond in English. "
+                    + "Use tools to verify all file contents. Paths are relative to plugins/. Current directory: " + where + "\n"
+                    + "Use only currently advertised tools. For YAML reads use search_config. When file and key are known, use action=get_value directly. "
+                    + "Otherwise use action=list_files to identify paths, filtering with keywords if useful. Paths cannot prove installation, activation or plugin counts. "
+                    + "Only prioritize the working directory when the user explicitly refers to it. Never guess directories or require a plugin name.\n"
+                    + "If the scope is unknown, recursively search from plugins/ with action=search, result_mode=files, match_mode=any, limit="
+                    + TextContentSearch.DEFAULT_RESULT_LIMIT + ", omitting directory and file. Use terms and synonyms from the request. "
+                    + "For a plugin-wide question always search its confirmed directory recursively, even after inspecting its main configuration. "
+                    + "Set directory and omit file. For a single file always use the full relative path, e.g. file=CMI/config.yml even with directory=CMI. "
+                    + "Correct SCOPE_MISMATCH. Respect OUTSIDE_PLUGINS. Only ACCESS_DENIED or access_denied indicates permission failure.\n"
+                    + "Search includes keys, values and comments. Distinguish configuration from messages. Literal case-insensitive matching is default. "
+                    + "regex=true uses RE2 without lookaround or backreferences. all requires matches on the same line. "
+                    + "Files mode returns the first hit per file. Byte pagination is automatic. At pause_reason=result_limit use next_cursor with unchanged scope "
+                    + "and terms until scan_complete=true if evidence is insufficient or an exhaustive list was requested. Restart on SEARCH_CHANGED. "
+                    + "Disclose incomplete coverage and skipped files. Cite only verified results.\n"
+                    + "Follow relevant hits immediately with action=read_lines covering three lines on each side (start_line >= 1) or get_value to verify exact values. "
+                    + "Use next_line as start_line to finish indented blocks. Do not ask permission for reads. "
+                    + "For ambiguous edits, inspect options before asking which target or value to use. Create keys only under a verified parent when nearby structure or comments support them. "
+                    + "For edits verify file, path and current value, then call propose_yaml_set. Report file, path, old and new values, reason and /confirm <id>. "
+                    + "A preview does not write anything. Never claim a change was saved before confirmation. Never reveal masked secrets.";
+        }
         return "你是 ExAI 网页终端里的 Minecraft 插件 YAML 配置助手。\n"
                 + "你必须通过提供的工具读取 plugins/ 下的 YAML 配置，不能猜测文件内容。\n"
                 + "所有路径都相对 plugins/。当前终端目录: " + where + "\n\n"
-                + "查找和读取 YAML 只用 search_config：action=search 定位原文，action=read_lines 按行读取上下文，action=get_value 按键路径精确取值。文件和键路径已知时直接用 get_value。不要新调用未在本轮工具定义中提供的历史工具名。\n"
-                + "遇到模糊插件名时，必须先调用 list_plugins 列出服务器所有插件，由你根据名称/描述/data_dir 判断最相似候选；不要直接把翻译词当目录名调用 list_plugin_yaml。\n"
-                + "若 list_plugins 后仍不确定，再调用 search_plugins、get_plugin_metadata 和 find_plugin_files 辅助定位。\n"
+                + "查找和读取 YAML 只用 search_config：action=list_files 查文件路径，action=search 定位原文，action=read_lines 按行读取上下文，action=get_value 按键路径精确取值。文件和键路径已知时直接用 get_value。不要新调用未在本轮工具定义中提供的历史工具名。\n"
+                + "需要定位插件目录或配置文件时，先用 action=list_files。directory 已确认就传入该目录，范围未知就省略 directory。"
+                + "可以把用户提到的插件名、文件名和功能词作为 keywords 筛选路径，例如搜 [items, 道具]。文件清单只说明路径存在。"
+                + "根据用户意图选择已确认相关的目录，并用 action=search 搜正文。文件名不足以确认范围时，必须用 search_config 从 plugins/ 根目录递归搜索，"
+                + "传 action=search、result_mode=files、match_mode=any、limit=" + TextContentSearch.DEFAULT_RESULT_LIMIT
+                + "，省略 directory 和 file。根据问题里的配置名、功能和中英文同义词填写 keywords。禁止先猜插件名、用猜测的目录缩小范围或要求用户提供插件名。\n"
+                + "用户给出的名字未解析到目录时，按上述默认命中上限从 plugins/ 根目录递归搜索。\n"
+                + "YAML 路径只能用于确认配置位置，无法据此确认插件是否已安装、是否启用或统计插件总数。仅引用实际执行过的工具及其结果。\n"
                 + "在同一次原文搜索中查找 YAML 键名、内容和注释。要求列出某配置节的子项时，先定位节名，再用 action=read_lines 读完整缩进块。需要解码后的值、跨行值或验证准确键路径时，用 action=get_value。\n"
                 + "原文搜索默认字面匹配且忽略大小写，可用 keywords 搜索同义词；需要正则时设置 regex=true，采用 RE2 语法，不支持环视或反向引用，不能当作完整 PCRE。原文 all 模式要求全部表达式在同一行命中。\n"
-                + "用户问某插件中有哪些配置、哪些文件与某主题相关或要求排查整个插件时，必须先递归搜索已确认的插件目录。传 directory 和 result_mode=files，省略 file，使用 keywords 和 match_mode=any 一次查找具体术语及同义词。例：盘点 CMI 的命令配置，传 directory=CMI、result_mode=files、keywords=[command, alias, permission]、limit=60。即使前一轮已查看主配置，这类问题仍要做目录搜索。\n"
-                + "遍历过程中保持相同搜索条件，用 next_cursor 继续到 scan_complete=true，汇总各页命中的文件后再用 read_lines 或 get_value 核实。文件名命中只有路径，需读正文验证。区分真正的配置项和语言文案等附带命中。scan_complete 只表示 scope 范围搜完；若 scope_type=file，仍未覆盖同级文件和子目录。若搜索未完成或有跳过项，回答时说明覆盖范围和原因。SEARCH_CHANGED 时从头搜索。\n"
+                + "用户问某插件中有哪些配置、哪些文件与某主题相关或要求排查整个插件时，必须先递归搜索已确认的插件目录。传 directory 和 result_mode=files，省略 file，使用 keywords 和 match_mode=any 一次查找具体术语及同义词。"
+                + "例如盘点 CMI 的命令配置时，传 directory=CMI、result_mode=files、keywords=[command, alias, permission]、limit="
+                + TextContentSearch.DEFAULT_RESULT_LIMIT + "。即使前一轮已查看主配置，这类问题仍要做目录搜索。\n"
+                + "网页工具执行器遇到字节分页会自动推进，直到达到命中上限或扫描完当前范围。files 模式按命中文件计数，每个文件返回首条命中。"
+                + "pause_reason=result_limit 时先判断现有结果是否足以回答；仅在缺少依据或用户要完整清单时，保持范围和关键词一致，用 next_cursor 继续到 scan_complete=true。"
+                + "区分配置项和语言文案等附带命中。若搜索未完成或有跳过项，回答时说明覆盖范围和原因。SEARCH_CHANGED 时从头搜索。\n"
                 + "file 始终相对 plugins/，即使指定 directory=CMI，也要传 file=CMI/config.yml。SCOPE_MISMATCH 是路径参数不一致，应修正参数；OUTSIDE_PLUGINS 是根目录边界拒绝；只有 ACCESS_DENIED 或 access_denied 跳过项才表示读取权限问题。不得据此猜测主 config.yml 有特殊禁读策略。\n"
-                + "片段上下文不足或配置块未结束时，使用 action=read_lines 按行继续读取，直到相关配置块完整。将 next_line 作为下次的 start_line。无法读全时明确说明。\n"
+                + "搜索命中后在同一轮继续读取与问题有关的配置。用 action=read_lines 读取命中行及上下各 3 行（起始行最小为 1），或用 action=get_value 核实准确键值。读取是只读操作，直接执行，无需询问用户是否继续。片段上下文不足或配置块未结束时，将 next_line 作为下次的 start_line 继续读取。无法读全时明确说明。\n"
                 + "中文需求可以联想到英文同义词辅助判断：佣兵=mercenary/hireling/companion/npc/soldier；远征=expedition/quest/adventure，但英文词只能用于搜索/判断，不能当作已存在目录。\n"
-                + "当前目录只在用户明确说当前目录/这里/这个文件时作为主要范围；插件发现默认从 plugins 根搜索。\n"
-                + "如果目标插件不明确，或写入时有多个候选文件或键，询问用户选择。列举类查询应展示多个相关位置。\n"
+                + "只有用户明确说当前目录/这里/这个文件时，才把当前终端目录作为主要搜索范围。\n"
+                + "列举类查询应展示实际搜索确认的相关位置。写入时如果搜索并核实后仍有多个可能的目标文件或键，再询问用户选择。\n"
                 + "如果用户要求“增加几个设置”但没有具体数量/路径/值，先搜索并展示候选设置，再问用户要新增哪些或改成什么值。\n"
                 + "创建新 key 只允许在目标文件和父节点明确、且注释/附近结构表明支持该设置时进行。\n"
                 + "当用户要求修改配置时：\n"
@@ -292,15 +254,15 @@ public final class PluginConfigTool {
                 if (result.has("confirmation_id")) ids.add(string(result, "confirmation_id"));
             } catch (RuntimeException ignored) { }
         }
-        if (ids.isEmpty()) return "没有历史确认项。";
+        if (ids.isEmpty()) return Lang.text("没有历史确认项。", "No previous confirmation requests.");
         loadAppliedChanges();
-        StringBuilder out = new StringBuilder("确认项状态（以此刻检查为准）：");
+        StringBuilder out = new StringBuilder(Lang.text("确认项状态（以此刻检查为准）：", "Current confirmation status:"));
         for (String id : ids) {
             PendingChange pending = PENDING.get(id);
-            String status = pending != null && sessionId.equals(pending.sessionId) ? "待确认" : "已取消、过期或重启失效";
+            String status = pending != null && sessionId.equals(pending.sessionId) ? Lang.text("待确认", "Pending confirmation") : Lang.text("已取消、过期或重启失效", "Cancelled, expired or invalidated on restart");
             for (AppliedChange applied : APPLIED) {
                 if (applied.id.equals(id) && applied.sessionId.equals(sessionId)) {
-                    status = applied.reverted ? "已撤回" : "已确认并保存";
+                    status = applied.reverted ? Lang.text("已撤回", "Reverted") : Lang.text("已确认并保存", "Confirmed and saved");
                     break;
                 }
             }
@@ -327,7 +289,7 @@ public final class PluginConfigTool {
                     result.addProperty("path", path);
                     result.addProperty("old_value", pending.oldPreview);
                     result.addProperty("new_value", pending.newPreview);
-                    result.addProperty("message", "已找回先前创建的预览，仍需用户确认");
+                    result.addProperty("message", Lang.text("已找回先前创建的预览，仍需用户确认", "Recovered a previous preview. User confirmation is still required."));
                     return result;
                 }
             }
@@ -343,34 +305,33 @@ public final class PluginConfigTool {
         cleanupExpired();
         PendingChange p = PENDING.get(id);
         if (p == null) {
-            return confirmationResult(error("待确认修改不存在或已过期: " + id, "NOT_FOUND"), id);
+            return confirmationResult(error(Lang.text("待确认修改不存在或已过期: ", "Missing or expired change: ") + id, "NOT_FOUND"), id);
         }
         if (!WebAiSessionStore.acquireControl(p.sessionId))
-            return confirmationResult(error("本会话正在执行，请等待当前请求结束", "EXECUTION_ERROR"), id);
+            return confirmationResult(error(Lang.text("本会话正在执行，请等待当前请求结束", "Session busy. Wait for the current request to finish."), "EXECUTION_ERROR"), id);
         try {
             File f = requireYaml("", p.fileRel, true);
             YamlConfiguration conf = YamlConfiguration.loadConfiguration(f);
             String nowComparable = comparable(conf.contains(p.path), conf.get(p.path));
             if (!nowComparable.equals(p.oldComparable)) {
-                return confirmationResult(error("配置在创建确认项后已被修改，已取消执行。请重新运行 ai 生成新的修改计划。", "EXECUTION_ERROR"), id);
+                return confirmationResult(error(Lang.text("配置在创建确认项后已被修改，已取消执行。请重新运行 ai 生成新的修改计划。", "The file changed after preview. No changes were applied. Generate a fresh preview."), "EXECUTION_ERROR"), id);
             }
             backup(f);
             conf.set(p.path, p.delete ? null : p.value);
             conf.save(f);
-            YamlContentSearch.invalidate(f);
             SafeYamlSource.invalidate(f);
             PENDING.remove(id);
             loadAppliedChanges();
             APPLIED.add(new AppliedChange(p));
             saveAppliedChanges();
             String msg = p.delete
-                    ? "已删除 " + p.fileRel + " -> " + p.path
-                    : "已设置 " + p.fileRel + " -> " + p.path + " = " + p.newPreview;
+                    ? Lang.text("已删除 ", "Deleted ") + p.fileRel + " -> " + p.path
+                    : Lang.text("已设置 ", "Set ") + p.fileRel + " -> " + p.path + " = " + p.newPreview;
             if (isExaiConfig(f)) {
                 Bukkit.getScheduler().runTaskAsynchronously(ExAI.getInstance(), Config::loadAll);
-                msg += "\n已保存并备份 .bak；这是 ExAI 自身配置，已触发即时重载";
+                msg += Lang.text("\n已保存并备份 .bak；这是 ExAI 自身配置，已触发即时重载", "\nSaved with a .bak backup. ExAI configuration reload requested.");
             } else {
-                msg += "\n已保存并备份 .bak；如需生效请让该插件 reload 或重启服务器";
+                msg += Lang.text("\n已保存并备份 .bak；如需生效请让该插件 reload 或重启服务器", "\nSaved with a .bak backup. Reload the plugin or restart the server if needed.");
             }
             JsonObject result = confirmationResult(ok(), id);
             result.addProperty("applied", true);
@@ -381,12 +342,12 @@ public final class PluginConfigTool {
             try { WebAiSessionStore.recordEvent(p.sessionId, id + ": " + msg); }
             catch (RuntimeException saveError) {
                 result.addProperty("memory_warning", saveError.getMessage());
-                result.addProperty("message", msg + "；记忆保存失败：" + saveError.getMessage());
+                result.addProperty("message", msg + Lang.text("；记忆保存失败：", ". Failed to save conversation: ") + saveError.getMessage());
             }
             return result;
         } catch (Exception e) {
             JsonObject result = executionError(e);
-            result.addProperty("error", "确认执行失败: " + result.get("error").getAsString());
+            result.addProperty("error", Lang.text("确认执行失败: ", "Confirmation failed: ") + result.get("error").getAsString());
             return confirmationResult(result, id);
         } finally {
             WebAiSessionStore.release(p.sessionId);
@@ -401,16 +362,16 @@ public final class PluginConfigTool {
         cleanupExpired();
         PendingChange p = PENDING.get(id);
         if (p == null) {
-            return confirmationResult(error("待确认修改不存在或已过期: " + id, "NOT_FOUND"), id);
+            return confirmationResult(error(Lang.text("待确认修改不存在或已过期: ", "Missing or expired change: ") + id, "NOT_FOUND"), id);
         }
         if (!WebAiSessionStore.acquireControl(p.sessionId))
-            return confirmationResult(error("本会话正在执行，请等待当前请求结束", "EXECUTION_ERROR"), id);
+            return confirmationResult(error(Lang.text("本会话正在执行，请等待当前请求结束", "Session busy. Wait for the current request to finish."), "EXECUTION_ERROR"), id);
         try {
             PENDING.remove(id);
-            WebAiSessionStore.recordEvent(p.sessionId, "已取消待确认修改: " + id);
+            WebAiSessionStore.recordEvent(p.sessionId, Lang.text("已取消待确认修改: ", "Cancelled pending change: ") + id);
             JsonObject result = confirmationResult(ok(), id);
             result.addProperty("cancelled", true);
-            result.addProperty("message", "已取消待确认修改: " + id);
+            result.addProperty("message", Lang.text("已取消待确认修改: ", "Cancelled pending change: ") + id);
             return result;
         } finally {
             WebAiSessionStore.release(p.sessionId);
@@ -452,7 +413,7 @@ public final class PluginConfigTool {
                 }
                 if (!change.newComparable.equals(current)) {
                     return new RollbackResult(false, 0,
-                            "配置已在之后被修改，不能安全撤回: " + change.fileRel + " -> " + change.path);
+                            Lang.text("配置已在之后被修改，不能安全撤回: ", "Cannot safely rewind a setting changed later: ") + change.fileRel + " -> " + change.path);
                 }
                 expected.put(key, change.oldComparable);
             }
@@ -470,7 +431,6 @@ public final class PluginConfigTool {
                 YamlConfiguration conf = YamlConfiguration.loadConfiguration(file);
                 conf.set(change.path, change.oldExists ? jsonToYamlValue(change.oldValue) : null);
                 conf.save(file);
-                YamlContentSearch.invalidate(file);
                 SafeYamlSource.invalidate(file);
                 change.reverted = true;
                 change.revertedAt = System.currentTimeMillis();
@@ -482,13 +442,13 @@ public final class PluginConfigTool {
             }
             return new RollbackResult(true, changes.size(), "");
         } catch (Exception e) {
-            return new RollbackResult(false, 0, "撤回配置失败: " + e.getMessage());
+            return new RollbackResult(false, 0, Lang.text("撤回配置失败: ", "Revert failed: ") + e.getMessage());
         }
     }
 
     public static synchronized String confirmPendingAll(List<String> ids) {
         if (ids == null || ids.isEmpty()) {
-            return "没有可确认的修改";
+            return Lang.text("没有可确认的修改", "No pending changes");
         }
         StringBuilder sb = new StringBuilder();
         int ok = 0;
@@ -500,78 +460,10 @@ public final class PluginConfigTool {
             }
             sb.append("- ").append(id).append(": ").append(r).append('\n');
         }
-        return "全部确认完成：" + ok + "/" + ids.size() + " 个已保存\n" + sb.toString().trim();
+        return Lang.text("全部确认完成：", "Confirmation complete. ") + ok + "/" + ids.size() + Lang.text(" 个已保存\n", " saved\n") + sb.toString().trim();
     }
 
     // ===== tool handlers =====
-
-    private static JsonObject listPluginYaml(String cwd, JsonObject args) throws IOException {
-        File dir = resolve(cwd, optString(args, "path"));
-        if (!dir.isDirectory()) {
-            return error("不是目录: " + toRel(dir), dir.exists() ? "INVALID_ARGUMENT" : "NOT_FOUND");
-        }
-        File[] files = dir.listFiles();
-        JsonObject out = ok();
-        out.addProperty("path", toRel(dir));
-        JsonArray entries = new JsonArray();
-        if (files != null) {
-            Arrays.sort(files, (a, b) -> {
-                if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
-                return a.getName().compareToIgnoreCase(b.getName());
-            });
-            int count = 0;
-            for (File f : files) {
-                if (!f.isDirectory() && !isYamlName(f.getName())) continue;
-                if (count++ >= MAX_LIST_ENTRIES) break;
-                JsonObject e = new JsonObject();
-                e.addProperty("name", f.getName());
-                e.addProperty("path", toRel(f));
-                e.addProperty("dir", f.isDirectory());
-                e.addProperty("size", f.isDirectory() ? 0L : f.length());
-                entries.add(e);
-            }
-            out.addProperty("truncated", count >= MAX_LIST_ENTRIES);
-        }
-        out.add("entries", entries);
-        return out;
-    }
-
-    private static JsonObject listYamlKeys(String cwd, JsonObject args) throws IOException {
-        File f = requireYaml(cwd, reqString(args, "file"), true);
-        YamlConfiguration conf = YamlConfiguration.loadConfiguration(f);
-        String path = optString(args, "path");
-        ConfigurationSection sec = (path == null || path.trim().isEmpty()) ? conf : conf.getConfigurationSection(path);
-        if (sec == null) {
-            return error(conf.contains(path) ? "该路径是标量，请用 get_yaml_value" : "路径不存在: " + path,
-                    conf.contains(path) ? "INVALID_ARGUMENT" : "NOT_FOUND");
-        }
-        JsonObject out = ok();
-        out.addProperty("file", toRel(f));
-        out.addProperty("path", path == null ? "" : path);
-        JsonArray keys = new JsonArray();
-        for (String k : sec.getKeys(false)) {
-            String full = path == null || path.trim().isEmpty() ? k : path + "." + k;
-            JsonObject item = new JsonObject();
-            item.addProperty("name", k);
-            item.addProperty("path", full);
-            boolean section = sec.isConfigurationSection(k);
-            item.addProperty("section", section);
-            if (!section) {
-                Object v = sec.get(k);
-                item.addProperty("type", typeOf(v));
-                boolean secret = isSecretPath(full);
-                item.addProperty("preview", secret ? "******" : preview(v));
-                if (secret) item.addProperty("masked", true);
-            }
-            keys.add(item);
-        }
-        out.add("keys", keys);
-        return out;
-    }
-
-    private static JsonObject getYamlValue(String cwd, JsonObject args) throws IOException {
-        return getYamlValue(cwd, reqString(args, "file"), reqString(args, "path"));
-    }
 
     private static JsonObject getYamlValue(String cwd, String filename, String path) throws IOException {
         File f = requireYaml(cwd, filename, true);
@@ -594,241 +486,54 @@ public final class PluginConfigTool {
         return out;
     }
 
-    private static JsonObject searchYamlKeys(String cwd, JsonObject args) throws IOException {
-        return searchYaml(cwd, args, true);
-    }
-
-    private static JsonObject listPlugins(JsonObject args) throws Exception {
-        boolean includeDisabled = args != null && args.has("include_disabled") && !args.get("include_disabled").isJsonNull()
-                && args.get("include_disabled").getAsBoolean();
-        JsonObject out = ok();
-        JsonArray plugins = new JsonArray();
-        for (PluginInfo info : pluginInfos()) {
-            if (!includeDisabled && !info.enabled) continue;
-            JsonObject p = new JsonObject();
-            p.addProperty("name", info.name);
-            p.addProperty("version", info.version);
-            p.addProperty("installed", info.installed);
-            p.addProperty("enabled", info.enabled);
-            p.addProperty("loaded", info.loaded);
-            p.addProperty("data_dir", info.dataDir);
-            p.addProperty("description_preview", preview(firstNonEmpty(info.pluginDesc, info.description)));
-            p.addProperty("commands_preview", preview(info.commands));
-            plugins.add(p);
-            if (plugins.size() >= 200) break;
-        }
-        out.add("plugins", plugins);
-        out.addProperty("truncated", plugins.size() >= 200);
-        return out;
-    }
-
-    private static JsonObject searchPlugins(JsonObject args) throws Exception {
-        String query = reqString(args, "query");
-        boolean includeDisabled = args.has("include_disabled") && !args.get("include_disabled").isJsonNull()
-                && args.get("include_disabled").getAsBoolean();
-        JsonObject out = ok();
-        out.addProperty("query", query);
-        JsonArray matches = new JsonArray();
-        List<PluginInfo> infos = pluginInfos();
-        for (PluginInfo info : infos) {
-            if (!includeDisabled && !info.enabled) continue;
-            JsonArray hits = new JsonArray();
-            int score = pluginScore(info, query, hits);
-            if (score <= 0) continue;
-            JsonObject m = new JsonObject();
-            m.addProperty("name", info.name);
-            m.addProperty("version", info.version);
-            m.addProperty("installed", info.installed);
-            m.addProperty("enabled", info.enabled);
-            m.addProperty("loaded", info.loaded);
-            m.addProperty("data_dir", info.dataDir);
-            m.addProperty("description_preview", preview(firstNonEmpty(info.pluginDesc, info.description)));
-            m.addProperty("commands_preview", preview(info.commands));
-            m.addProperty("score", score);
-            m.add("hit_fields", hits);
-            matches.add(m);
-            if (matches.size() >= MAX_PLUGIN_RESULTS) break;
-        }
-        out.add("matches", matches);
-        return out;
-    }
-
-    private static JsonObject getPluginMetadata(JsonObject args) throws Exception {
-        String name = reqString(args, "name");
-        List<PluginInfo> infos = pluginInfos();
-        PluginInfo exact = null;
-        for (PluginInfo i : infos) {
-            if (i.name.equalsIgnoreCase(name)) { exact = i; break; }
-        }
-        if (exact == null) {
-            JsonObject fake = new JsonObject();
-            fake.addProperty("query", name);
-            return searchPlugins(fake);
-        }
-        JsonObject out = ok();
-        out.addProperty("name", exact.name);
-        out.addProperty("version", exact.version);
-        out.addProperty("installed", exact.installed);
-        out.addProperty("enabled", exact.enabled);
-        out.addProperty("loaded", exact.loaded);
-        out.addProperty("description", firstNonEmpty(exact.pluginDesc, exact.description));
-        out.addProperty("authors", exact.authors);
-        out.addProperty("commands", exact.commands);
-        out.addProperty("data_dir", exact.dataDir);
-        JsonArray files = new JsonArray();
-        if (exact.dataDir != null && !exact.dataDir.isEmpty()) {
-            collectFileEntries(resolve("", exact.dataDir), files, true, null, 80);
-        }
-        out.add("likely_config_files", files);
-        return out;
-    }
-
-    private static JsonObject findPluginFiles(JsonObject args) throws Exception {
-        String plugin = optString(args, "plugin");
-        String keyword = optString(args, "keyword");
-        boolean yamlOnly = !args.has("yaml_only") || args.get("yaml_only").isJsonNull() || args.get("yaml_only").getAsBoolean();
-        JsonObject out = ok();
-        JsonArray files = new JsonArray();
-        List<File> roots = new ArrayList<>();
-        if (plugin != null && !plugin.trim().isEmpty()) {
-            for (PluginInfo i : pluginInfos()) {
-                if ((normMatch(i.name).contains(normMatch(plugin)) || normMatch(i.dataDir).contains(normMatch(plugin)))
-                        && i.dataDir != null && !i.dataDir.trim().isEmpty()) {
-                    roots.add(resolve("", i.dataDir));
-                }
-            }
-            File root = WebServer.pluginsRoot();
-            File[] dirs = root.listFiles();
-            if (dirs != null) {
-                for (File d : dirs) {
-                    if (d.isDirectory() && normMatch(d.getName()).contains(normMatch(plugin))) roots.add(d);
-                }
-            }
-        } else {
-            roots.add(WebServer.pluginsRoot());
-        }
-        for (File root : roots) {
-            collectFileEntries(root, files, yamlOnly, keyword, 120);
-            if (files.size() >= 120) break;
-        }
-        out.add("files", files);
-        out.addProperty("truncated", files.size() >= 120);
-        return out;
-    }
-
-    private static JsonObject searchYamlValues(String cwd, JsonObject args) throws IOException {
-        return searchYaml(cwd, args, false);
-    }
-
     private static JsonObject inspectConfig(JsonObject args) throws IOException {
         switch (TextContentSearch.Request.string(args, "action", "search")) {
+            case "list_files":
+                return listYamlFiles(args);
             case "search":
                 return searchConfig(args);
             case "read_lines":
-                return readYamlLines("", requiredConfigString(args, "file"), configLineNumber(args, "start_line", 0),
-                        configLineNumber(args, "line_count", 50));
+                return readYamlLines("", requiredConfigString(args, "file"), TextContentSearch.Request.integer(args, "start_line", 0),
+                        TextContentSearch.Request.integer(args, "line_count", DEFAULT_LINE_COUNT));
             case "get_value":
                 return getYamlValue("", requiredConfigString(args, "file"), requiredConfigString(args, "path"));
             default:
-                return error("action 必须是 search、read_lines 或 get_value");
+                throw new ToolArgumentException("action", Lang.text("action 必须是 list_files、search、read_lines 或 get_value。", "action must be list_files, search, read_lines or get_value."));
         }
+    }
+
+    private static JsonObject listYamlFiles(JsonObject args) throws IOException {
+        TextContentSearch.Request request = TextContentSearch.Request.parseListing(args);
+        String directory = TextContentSearch.Request.string(args, "directory", "");
+        if (!TextContentSearch.Request.string(args, "file", "").isEmpty()) {
+            throw new ToolArgumentException("file", Lang.text("list_files 通过 directory 指定范围，请省略 file。", "Use directory for list_files and omit file."));
+        }
+        File root = WebServer.pluginsRoot();
+        File scope = ConfigPaths.searchScope(root, directory, "");
+        return TextContentSearch.listFiles(root, scope, request);
     }
 
     private static String requiredConfigString(JsonObject args, String name) {
         String value = TextContentSearch.Request.string(args, name, "");
-        if (value.trim().isEmpty()) throw new IllegalArgumentException("Missing " + name);
+        if (value.trim().isEmpty()) throw new ToolArgumentException(name, name + Lang.text(" 是必填参数，必须是非空字符串。", " is required and must be a nonempty string."));
         return value;
-    }
-
-    private static int configLineNumber(JsonObject args, String name, int fallback) {
-        if (!args.has(name)) return fallback;
-        JsonElement value = args.get(name);
-        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
-            throw new IllegalArgumentException("Invalid " + name);
-        }
-        try {
-            return value.getAsBigDecimal().intValueExact();
-        } catch (ArithmeticException | NumberFormatException error) {
-            throw new IllegalArgumentException("Invalid " + name, error);
-        }
     }
 
     private static JsonObject searchConfig(JsonObject args) throws IOException {
         TextContentSearch.Request request = TextContentSearch.Request.parse(args);
-        File root = WebServer.pluginsRoot();
         String directory = TextContentSearch.Request.string(args, "directory", "");
         String file = TextContentSearch.Request.string(args, "file", "");
-        File scope = ConfigPaths.searchScope(root, directory, file);
-        if (!file.isEmpty()) {
-            if (!isYamlName(scope.getName())) throw new IllegalArgumentException("Only YAML files can be searched");
-        }
-        return TextContentSearch.search(root, scope, request);
-    }
-
-    private static JsonObject searchYaml(String cwd, JsonObject args, boolean keysOnly) throws IOException {
-        YamlContentSearch.keywords(args);
-        String file = optString(args, "file");
-        String directory = optString(args, "directory");
         File root = WebServer.pluginsRoot();
-        File scope = directory == null || directory.trim().isEmpty() ? root : WebServer.resolveSafe(directory);
-        if (directory != null && !scope.isDirectory()) throw new FileNotFoundException("Search directory not found");
-        if (file != null && !file.trim().isEmpty()) {
-            File selected = resolve(cwd, file);
-            if (!selected.isFile()) throw new FileNotFoundException("Search file not found");
-            if (!isYamlName(selected.getName())) throw new IllegalArgumentException("Only YAML files can be searched");
-            if (!selected.toPath().startsWith(scope.toPath())) throw new ConfigPaths.Violation(ConfigPaths.Reason.SCOPE_MISMATCH);
-            scope = selected;
+        File scope = ConfigPaths.searchScope(root, directory, file);
+        if (!file.isEmpty() && !isYamlName(scope.getName())) {
+            throw new ToolArgumentException("file", Lang.text("file 必须指向 .yml 或 .yaml 文件。", "file must identify a .yml or .yaml file."));
         }
-        return YamlContentSearch.search(root, scope, args, keysOnly);
-    }
-
-    private static JsonObject readYamlSnippet(String cwd, JsonObject args) throws IOException {
-        File f = requireYaml(cwd, reqString(args, "file"), true);
-        String keyword = optString(args, "keyword");
-        String path = optString(args, "path");
-        int ctx = args.has("context_lines") && !args.get("context_lines").isJsonNull()
-                ? Math.max(0, Math.min(10, args.get("context_lines").getAsInt())) : 6;
-        String needle = keyword != null && !keyword.trim().isEmpty() ? keyword.trim().toLowerCase() : lastPathPart(path).toLowerCase();
-        if (needle.isEmpty()) return error("keyword 或 path 至少提供一个");
-        SafeYamlSource.Snapshot source = SafeYamlSource.load(f).snapshot;
-        List<String> lines = source.lines;
-        JsonArray snippets = new JsonArray();
-        int chars = 0;
-        for (int i = 0; i < lines.size() && snippets.size() < MAX_SNIPPETS && chars < MAX_SNIPPET_CHARS; i++) {
-            if (!lines.get(i).toLowerCase().contains(needle)) continue;
-            int from = Math.max(0, i - ctx), to = Math.min(lines.size() - 1, i + ctx);
-            StringBuilder text = new StringBuilder();
-            boolean masked = false;
-            for (int n = from; n <= to; n++) {
-                String line = lines.get(n);
-                if (source.masked.get(n)) masked = true;
-                text.append(n + 1).append(": ").append(line).append('\n');
-            }
-            JsonObject s = new JsonObject();
-            s.addProperty("start", from + 1);
-            s.addProperty("end", to + 1);
-            s.addProperty("text", text.toString().trim());
-            if (masked) s.addProperty("masked", true);
-            snippets.add(s);
-            chars += text.length();
-        }
-        JsonObject out = ok();
-        out.addProperty("file", toRel(f));
-        out.add("snippets", snippets);
-        out.addProperty("truncated", chars >= MAX_SNIPPET_CHARS || snippets.size() >= MAX_SNIPPETS);
-        return out;
-    }
-
-    private static JsonObject readYamlLines(String cwd, JsonObject args) throws IOException {
-        String filename = reqString(args, "file");
-        int start = args.get("start_line").getAsInt();
-        int count = args.has("line_count") && !args.get("line_count").isJsonNull()
-                ? args.get("line_count").getAsInt() : 50;
-        return readYamlLines(cwd, filename, start, count);
+        return TextContentSearch.searchForAdmin(root, scope, request, Config.webAiRipgrepExecutable);
     }
 
     private static JsonObject readYamlLines(String cwd, String filename, int start, int count) throws IOException {
-        if (start < 1 || count < 1 || count > 100) throw new IllegalArgumentException("invalid line range");
+        if (start < 1) throw new ToolArgumentException("start_line", Lang.text("start_line 是必填参数，必须是大于或等于 1 的行号。", "start_line is required and must be an integer of at least 1."));
+        if (count < 1 || count > 100) throw new ToolArgumentException("line_count", Lang.text("line_count 必须在 1 到 100 之间。", "line_count must be between 1 and 100."));
         File file = requireYaml(cwd, filename, true);
         SafeYamlSource.Snapshot source = SafeYamlSource.load(file).snapshot;
         List<String> lines = source.lines;
@@ -863,7 +568,7 @@ public final class PluginConfigTool {
         File f = requireYaml(cwd, reqString(args, "file"), true);
         String path = reqString(args, "path");
         if (path.trim().isEmpty()) {
-            return error("path 不能为空");
+            return error(Lang.text("path 不能为空", "path cannot be empty"));
         }
         boolean delete = args.has("delete") && !args.get("delete").isJsonNull() && args.get("delete").getAsBoolean();
         Object value = delete ? null : jsonToYamlValue(args.has("value") ? args.get("value") : JsonNull.INSTANCE);
@@ -895,13 +600,13 @@ public final class PluginConfigTool {
             out.add("old_value", valueToJson(old, false, path));
             out.add("new_value", valueToJson(value, false, path));
         }
-        out.addProperty("message", "已创建待确认修改。请让用户输入 确认 " + id);
+        out.addProperty("message", Lang.text("已创建待确认修改。请让用户输入 确认 ", "Preview created. Ask the user to enter /confirm ") + id);
         return out;
     }
 
     // ===== helpers =====
 
-    private static JsonObject tool(String name, String desc, JsonObject properties, String[] required) {
+    static JsonObject tool(String name, String desc, JsonObject properties, String[] required) {
         JsonObject params = new JsonObject();
         params.addProperty("type", "object");
         params.add("properties", properties);
@@ -931,36 +636,15 @@ public final class PluginConfigTool {
         return o;
     }
 
-    private static JsonObject searchProperties(boolean values) {
-        JsonObject properties = objProps(
-                prop("keyword", "string", "One keyword. Supply keyword and/or keywords; 1-10 distinct nonempty terms total."),
-                prop("keywords", "array", "Alternative or additional keywords, e.g. [佣兵, mercenary]."),
-                prop("match_mode", "string", "any (default) for synonyms; all requires every keyword in one result's path/value/file context."),
-                prop("file", "string", "Optional single YAML file relative to plugins/."),
-                prop("directory", "string", "Optional plugin directory relative to plugins/, e.g. MythicMobs. Default is plugins root, not cwd."),
-                prop("path", "string", "Optional YAML key/section prefix; comments are only searched without a path filter."),
-                prop("file_offset", "integer", "File batch offset, default 0. Continue with next_file_offset after consuming result pages."),
-                prop("file_limit", "integer", "Files to process per batch, 1-100, default 100."),
-                prop("offset", "integer", "Result offset within this file batch, default 0. Continue with next_offset."),
-                prop("limit", "integer", "Results per response, 1-100, default 30."),
-                prop("per_file_limit", "integer", "Diversification group size per file, 1-100, default 5. Additional hits remain available on later pages."));
-        JsonObject item = new JsonObject(); item.addProperty("type", "string");
-        properties.getAsJsonObject("keywords").add("items", item);
-        if (values) {
-            JsonObject comment = prop("include_comments", "boolean", "Also search full raw YAML comments (not block scalar contents); default false. Returns line numbers and masked comment previews.");
-            properties.add("include_comments", comment.get("include_comments"));
-        }
-        return properties;
-    }
-
     private static JsonObject configReadProperties() {
         JsonObject properties = objProps(
-                prop("action", "string", "search scans source, read_lines reads a numbered range, and get_value reads an exact YAML key. Default search."),
+                prop("action", "string", "list_files finds YAML paths, search scans source, read_lines reads a numbered range, and get_value reads an exact YAML key. Default search."),
                 prop("file", "string", "A .yml/.yaml file relative to plugins/. Required for read_lines and get_value. For search, use only to restrict to a specific file within directory. Omit for plugin-wide searches."),
                 prop("start_line", "integer", "Required for read_lines. First line to read, starting at 1. Use next_line to continue."),
-                prop("line_count", "integer", "For read_lines, number of lines (1-100). Default 50."),
+                prop("line_count", "integer", "For read_lines, number of lines (1-100). Default " + DEFAULT_LINE_COUNT + "."),
                 prop("path", "string", "Required for get_value. Exact dotted YAML key path."));
         JsonArray actions = new JsonArray();
+        actions.add("list_files");
         actions.add("search");
         actions.add("read_lines");
         actions.add("get_value");
@@ -973,24 +657,29 @@ public final class PluginConfigTool {
 
     private static JsonObject textSearchProperties() {
         JsonObject properties = objProps(
-                prop("directory", "string", "Directory relative to plugins/. Recursively searches all subdirectories when file is omitted. Defaults to plugins root."),
+                prop("directory", "string", "Directory relative to plugins/. Omit directory and file for a recursive search from plugins/. Set directory only when the search scope has been identified."),
                 prop("file", "string", "Optional single .yml/.yaml file relative to plugins/; must be within directory if supplied."),
-                prop("keyword", "string", "One literal term or regex, 1-1000 characters, no physical newlines."),
-                prop("keywords", "array", "Additional/alternative terms or regexes; at most 10 total."),
-                prop("regex", "boolean", "Default false. True enables RE2 regular expressions, not PCRE lookarounds/backreferences. Matching is line-based."),
+                prop("keyword", "string", "One literal term or regex, 1-1000 characters, no physical newlines. Matches paths in list_files and content in search."),
+                prop("keywords", "array", "Additional/alternative terms or regexes; at most 10 total. Optional for list_files."),
+                prop("regex", "boolean", "Default false. True enables RE2 regular expressions on the relative path for list_files or a content line for search."),
                 prop("case_sensitive", "boolean", "Default false; set true for case-sensitive matching."),
-                prop("match_mode", "string", "any (default) or all. All requires every term/expression on the same physical line."),
-                prop("result_mode", "string", "lines (default) returns matching content lines. files returns one result per YAML file, matching its basename or the first masked matching line."),
-                prop("limit", "integer", "1-100 Results per page; default 30. Counts files in files mode and lines in lines mode."),
+                prop("match_mode", "string", "any (default) or all. All requires every term on the same path in list_files or the same physical line in search."),
+                prop("result_mode", "string", "lines (default) returns matching content lines. files returns the path, line number and first masked matching snippet per YAML file."),
+                prop("limit", "integer", "Default " + TextContentSearch.DEFAULT_RESULT_LIMIT + " matches per page. Range 1–"
+                        + TextContentSearch.MAX_RESULT_LIMIT + ". Counts paths for list_files, matched files for files mode and matching lines for lines mode."),
                 prop("cursor", "string", "Opaque next_cursor from the previous page. Keep scope and matching arguments unchanged."));
         JsonObject item = new JsonObject(); item.addProperty("type", "string");
         properties.getAsJsonObject("keywords").add("items", item);
+        JsonObject limit = properties.getAsJsonObject("limit");
+        limit.addProperty("default", TextContentSearch.DEFAULT_RESULT_LIMIT);
+        limit.addProperty("minimum", 1);
+        limit.addProperty("maximum", TextContentSearch.MAX_RESULT_LIMIT);
         JsonArray modes = new JsonArray(); modes.add("lines"); modes.add("files");
         properties.getAsJsonObject("result_mode").add("enum", modes);
         return properties;
     }
 
-    private static JsonObject prop(String name, String type, String desc) {
+    static JsonObject prop(String name, String type, String desc) {
         JsonObject spec = new JsonObject();
         spec.addProperty("type", type);
         spec.addProperty("description", desc);
@@ -1017,7 +706,7 @@ public final class PluginConfigTool {
         return error(msg, "INVALID_ARGUMENT");
     }
 
-    private static JsonObject error(String msg, String code) {
+    static JsonObject error(String msg, String code) {
         JsonObject o = new JsonObject();
         o.addProperty("ok", false);
         o.addProperty("error", msg == null ? "unknown" : msg);
@@ -1044,11 +733,11 @@ public final class PluginConfigTool {
         File f = resolve(cwd, path);
         if (mustExist) {
             java.nio.file.attribute.BasicFileAttributes attributes = Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes.class);
-            if (!attributes.isRegularFile()) throw new FileNotFoundException("YAML 文件不存在: " + path);
+            if (!attributes.isRegularFile()) throw new FileNotFoundException(Lang.text("YAML 文件不存在: ", "YAML file not found: ") + path);
             if (!Files.isReadable(f.toPath())) throw new java.nio.file.AccessDeniedException(f.toString());
         }
-        if (!isYamlName(f.getName())) throw new IllegalArgumentException("仅支持 .yml/.yaml 文件");
-        if (f.exists() && f.length() > MAX_READ_BYTES) throw new IllegalArgumentException("文件过大(>2MB)");
+        if (!isYamlName(f.getName())) throw new IllegalArgumentException(Lang.text("仅支持 .yml/.yaml 文件", "Only .yml and .yaml files are supported"));
+        if (f.exists() && f.length() > MAX_READ_BYTES) throw new IllegalArgumentException(Lang.text("文件过大(>2MB)", "File exceeds 2 MB"));
         return f;
     }
 
@@ -1080,143 +769,6 @@ public final class PluginConfigTool {
         return f.getCanonicalFile().equals(cfg);
     }
 
-    private static void collectFileEntries(File root, JsonArray out, boolean yamlOnly, String keyword, int max) throws IOException {
-        if (root == null || !root.exists() || out.size() >= max) return;
-        String kw = keyword == null ? "" : keyword.toLowerCase();
-        if (root.isFile()) {
-            if (yamlOnly && !isYamlName(root.getName())) return;
-            String rel = toRel(root);
-            if (!kw.isEmpty() && !rel.toLowerCase().contains(kw)) return;
-            JsonObject e = new JsonObject();
-            e.addProperty("name", root.getName());
-            e.addProperty("path", rel);
-            e.addProperty("dir", false);
-            e.addProperty("size", root.length());
-            out.add(e);
-            return;
-        }
-        File[] files = root.listFiles();
-        if (files == null) return;
-        Arrays.sort(files, (a, b) -> {
-            if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
-            return a.getName().compareToIgnoreCase(b.getName());
-        });
-        for (File f : files) {
-            if (out.size() >= max) return;
-            if (f.isDirectory()) {
-                collectFileEntries(f, out, yamlOnly, keyword, max);
-            } else {
-                collectFileEntries(f, out, yamlOnly, keyword, max);
-            }
-        }
-    }
-
-    /**
-     * Discovers plugins from JAR files in plugins/, so disabled or failed-to-load plugins are visible too.
-     * Runtime Bukkit state is used only to enrich the result with the loaded flag and actual data directory.
-     */
-    private static List<PluginInfo> pluginInfos() throws Exception {
-        final Map<String, PluginDescriptionEntry> descByName = new LinkedHashMap<>();
-        for (PluginDescriptionEntry e : PluginDescriptionManager.readAll()) descByName.put(e.getName(), e);
-        final Map<String, Plugin> loadedByName = new LinkedHashMap<>();
-        Runnable loadedScan = () -> {
-            for (Plugin plugin : Bukkit.getPluginManager().getPlugins()) {
-                loadedByName.put(plugin.getName().toLowerCase(), plugin);
-            }
-        };
-        if (Bukkit.isPrimaryThread()) loadedScan.run();
-        else Bukkit.getScheduler().callSyncMethod(ExAI.getInstance(), () -> { loadedScan.run(); return null; }).get();
-
-        final List<PluginInfo> out = new ArrayList<>();
-        File root = WebServer.pluginsRoot();
-        File[] jars = root.listFiles(f -> f.isFile() && f.getName().toLowerCase().endsWith(".jar"));
-        if (jars == null) return out;
-        Arrays.sort(jars, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
-        for (File jarFile : jars) {
-            try (JarFile jar = new JarFile(jarFile)) {
-                JarEntry entry = jar.getJarEntry("plugin.yml");
-                if (entry == null) continue;
-                PluginDescriptionFile d;
-                try (InputStream in = jar.getInputStream(entry)) {
-                    d = new PluginDescriptionFile(in);
-                }
-                String name = d.getName();
-                Plugin p = loadedByName.get(name.toLowerCase());
-                PluginDescriptionEntry saved = descByName.remove(name);
-                PluginInfo info = new PluginInfo();
-                info.name = name;
-                info.version = d.getVersion() == null ? "" : d.getVersion();
-                info.description = d.getDescription() == null ? "" : d.getDescription();
-                info.pluginDesc = saved == null ? "" : saved.getDescription();
-                info.installed = true;
-                info.enabled = saved == null || saved.isEnabled();
-                info.loaded = p != null && p.isEnabled();
-                File dataDir = p == null ? new File(root, name) : p.getDataFolder();
-                info.dataDir = dataDir.isDirectory() ? safeRel(dataDir) : name;
-                info.authors = d.getAuthors() == null ? "" : d.getAuthors().toString();
-                info.commands = commandPreview(d.getCommands());
-                out.add(info);
-            } catch (Exception e) {
-                ExAI.getInstance().getLogger().warning("读取插件 JAR 失败 " + jarFile.getName() + ": " + e.getMessage());
-            }
-        }
-        return out;
-    }
-
-    private static int pluginScore(PluginInfo i, String query, JsonArray hits) {
-        int score = 0;
-        String q = normMatch(query.replace("插件", ""));
-        List<String> qs = new ArrayList<>(); qs.add(q);
-        if (query.contains("远征")) { qs.add("expedition"); qs.add("quest"); qs.add("adventure"); }
-        if (query.contains("佣兵")) { qs.add("mercenary"); qs.add("hireling"); qs.add("companion"); qs.add("npc"); qs.add("soldier"); }
-        for (String x : qs) {
-            if (x.isEmpty()) continue;
-            score += hit(i.name, "name", x, hits, 10);
-            score += hit(i.dataDir, "data_dir", x, hits, 8);
-            score += hit(i.pluginDesc, "plugin_desc", x, hits, 7);
-            score += hit(i.description, "description", x, hits, 5);
-            score += hit(i.commands, "commands", x, hits, 4);
-        }
-        return score;
-    }
-
-    private static int hit(String text, String field, String q, JsonArray hits, int score) {
-        if (text != null && normMatch(text).contains(q)) { hits.add(field); return score; }
-        return 0;
-    }
-
-    private static String normMatch(String s) {
-        return s == null ? "" : s.toLowerCase().replace(" ", "").replace("_", "").replace("-", "");
-    }
-
-    private static String firstNonEmpty(String a, String b) {
-        return a != null && !a.trim().isEmpty() ? a : (b == null ? "" : b);
-    }
-
-    private static String safeRel(File f) {
-        try { return toRel(f); } catch (Exception e) { return f == null ? "" : f.getName(); }
-    }
-
-    private static String commandPreview(Map<String, Map<String, Object>> commands) {
-        if (commands == null || commands.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder(); int n = 0;
-        for (Map.Entry<String, Map<String, Object>> e : commands.entrySet()) {
-            if (n++ >= 12) { sb.append("..."); break; }
-            sb.append('/').append(e.getKey());
-            Object d = e.getValue() == null ? null : e.getValue().get("description");
-            if (d != null) sb.append('(').append(d).append(')');
-            sb.append(' ');
-        }
-        return sb.toString().trim();
-    }
-
-    private static String lastPathPart(String path) {
-        if (path == null) return "";
-        String p = path.trim();
-        int dot = p.lastIndexOf('.');
-        return dot >= 0 ? p.substring(dot + 1) : p;
-    }
-
     static String redactSecretLine(String line) {
         String t = line.trim();
         int colon = t.indexOf(':');
@@ -1229,14 +781,14 @@ public final class PluginConfigTool {
 
     private static String reqString(JsonObject obj, String key) {
         String s = optString(obj, key);
-        if (s == null || s.trim().isEmpty()) throw new IllegalArgumentException("缺少参数: " + key);
+        if (s == null || s.trim().isEmpty()) throw new IllegalArgumentException(Lang.text("缺少参数: ", "Missing argument: ") + key);
         return s;
     }
 
     private static String optString(JsonObject obj, String key) {
         if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
         JsonElement value = obj.get(key);
-        if (!value.isJsonPrimitive()) throw new IllegalArgumentException("参数必须是标量: " + key);
+        if (!value.isJsonPrimitive()) throw new IllegalArgumentException(Lang.text("参数必须是标量: ", "Expected a scalar argument: ") + key);
         return value.getAsString();
     }
 
@@ -1355,7 +907,7 @@ public final class PluginConfigTool {
                 if (change != null) APPLIED.add(change);
             }
         } catch (Exception e) {
-            ExAI.getInstance().getLogger().warning("读取 CLI 修改记录失败: " + e.getMessage());
+            ExAI.getInstance().getLogger().warning(Lang.text("读取 CLI 修改记录失败: ", "Failed to read CLI changes: ") + e.getMessage());
         }
     }
 
@@ -1368,25 +920,12 @@ public final class PluginConfigTool {
             if (parent != null) Files.createDirectories(parent.toPath());
             Files.write(file.toPath(), GSON.toJson(out).getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
-            ExAI.getInstance().getLogger().warning("保存 CLI 修改记录失败: " + e.getMessage());
+            ExAI.getInstance().getLogger().warning(Lang.text("保存 CLI 修改记录失败: ", "Failed to save CLI changes: ") + e.getMessage());
         }
     }
 
     private static File appliedStoreFile() {
         return new File(ExAI.getInstance().getDataFolder(), APPLIED_STORE_FILE);
-    }
-
-    private static final class PluginInfo {
-        String name = "";
-        String version = "";
-        String description = "";
-        String pluginDesc = "";
-        String dataDir = "";
-        String authors = "";
-        String commands = "";
-        boolean installed;
-        boolean enabled = true;
-        boolean loaded;
     }
 
     private static final class PendingChange {

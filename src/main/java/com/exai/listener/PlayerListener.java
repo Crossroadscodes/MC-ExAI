@@ -3,6 +3,7 @@ package com.exai.listener;
 import com.exai.ExAI;
 import com.exai.config.Config;
 import com.exai.data.KnowledgeQueue;
+import com.exai.entity.AnswerMethod;
 import com.exai.entity.Answer;
 import com.exai.entity.PlayerQuestion;
 import com.exai.gui.GUIManager;
@@ -56,7 +57,7 @@ public class PlayerListener implements Listener {
         }
 
         // 关键词只做低成本初筛，不能直接据此认定为问题。
-        if (!containsQuestionKeyword(message)) {
+        if (!Config.containsKeyword(message, Config.chatKeywords)) {
             return;
         }
         // 普通聊天不占用公屏回答冷却；这里只读检查，真正回答成功后才启动冷却。
@@ -89,6 +90,11 @@ public class PlayerListener implements Listener {
                 Answer answer = Config.generator.generateBrodcastAnswer(pQuestion, false);
                 // AI 无法作答（知识库无依据）→ 不在公屏广播，避免刷屏「抱歉，找不到相关信息」
                 if (answer.isUnknown()) {
+                    if (answer.getAnswerMethod() == AnswerMethod.AGENT_FAILED) {
+                        DataUtils.insertLog(playerName, message, "", String.join(", ", answer.getSources()),
+                                Lang.get("log.source-broadcast"), answer.getStatus(), context, loggedRetrievalQuestion,
+                                answer.getAnswerMethod());
+                    }
                     return;
                 }
                 // 多个问题可能并发生成答案；只有第一个有效答案获得广播资格并启动全服冷却。
@@ -100,13 +106,14 @@ public class PlayerListener implements Listener {
                         Config.assistantName, playerName, answer.getAnswer(),
                         Config.chatResponseSuffix == null ? "" : Config.chatResponseSuffix));
                 DataUtils.insertLog(playerName, message, answer.getAnswer(), documents,
-                        Lang.get("log.source-broadcast"), answer.getStatus(), context, loggedRetrievalQuestion);
+                        Lang.get("log.source-broadcast"), answer.getStatus(), context, loggedRetrievalQuestion, answer.getAnswerMethod());
 
             } catch (Exception e) {
                 e.printStackTrace();
             }
         });
     }
+
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
@@ -139,19 +146,5 @@ public class PlayerListener implements Listener {
             String notification = Lang.get("chat.reviewer-login-notify", Config.assistantName, pending);
             player.sendMessage(notification);
         }, 40L);
-    }
-
-    private boolean containsQuestionKeyword(String message) {
-        if (message == null || Config.chatKeywords == null) {
-            return false;
-        }
-        String[] keywords = Config.chatKeywords.split(",");
-        for (String rawKeyword : keywords) {
-            String keyword = rawKeyword.trim();
-            if (!keyword.isEmpty() && message.contains(keyword)) {
-                return true;
-            }
-        }
-        return false;
     }
 }

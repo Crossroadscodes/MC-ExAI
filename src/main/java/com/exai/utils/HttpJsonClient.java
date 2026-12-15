@@ -98,6 +98,40 @@ public final class HttpJsonClient {
         return JsonParser.parseString(resp).getAsJsonObject();
     }
 
+    public static JsonObject postBoundedJson(String url, String bearerToken, JsonObject body,
+                                             long deadlineNanos) throws IOException {
+        HttpURLConnection conn = openPost(url, bearerToken, "application/json");
+        try {
+            conn.setInstanceFollowRedirects(false);
+            int timeout = remainingMillis(deadlineNanos);
+            conn.setConnectTimeout(timeout);
+            conn.setReadTimeout(timeout);
+            writePayload(conn, body);
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) throw new IOException("Model HTTP status " + status);
+            try (InputStream input = conn.getInputStream();
+                 java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
+                byte[] bytes = new byte[4096];
+                int count;
+                while ((count = input.read(bytes)) != -1) {
+                    remainingMillis(deadlineNanos);
+                    if (output.size() + count > 128 * 1024) throw new IOException("Model response too large");
+                    output.write(bytes, 0, count);
+                }
+                remainingMillis(deadlineNanos);
+                return JsonParser.parseString(output.toString("UTF-8")).getAsJsonObject();
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static int remainingMillis(long deadlineNanos) throws IOException {
+        long nanos = deadlineNanos - System.nanoTime();
+        if (nanos <= 0 || Thread.currentThread().isInterrupted()) throw new IOException("Model request timed out");
+        return (int) Math.max(1, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(nanos));
+    }
+
     public static void postJsonStream(String url, String bearerToken, JsonObject body, StreamHandler handler) throws IOException {
         postJsonStream(url, bearerToken, body, handler, null);
     }

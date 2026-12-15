@@ -10,9 +10,8 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 
 public final class Lang {
-    private static YamlConfiguration messages;
-    private static YamlConfiguration fallback;
-    private static String currentLocale = "zh_CN";
+    private static volatile YamlConfiguration messages;
+    private static volatile String currentLocale = "zh_CN";
 
     private Lang() {}
 
@@ -20,14 +19,31 @@ public final class Lang {
         if (locale == null || locale.trim().isEmpty()) {
             locale = "zh_CN";
         }
-        currentLocale = locale;
-        fallback = loadBundled("zh_CN");
-        messages = loadOrCopy(locale);
-        if (messages == null) {
+        locale = locale.trim();
+        YamlConfiguration fallback = loadBundled("zh_CN");
+        YamlConfiguration bundled = "zh_CN".equals(locale) ? fallback : loadBundled(locale);
+        YamlConfiguration custom = loadOrCopy(locale);
+        if (custom == null) {
             ExAI.getInstance().getLogger().warning(
-                    "Language file '" + locale + ".yml' not found, falling back to zh_CN");
-            messages = fallback;
+                    "Language file '" + locale + ".yml' not found, using bundled translations");
+            custom = new YamlConfiguration();
         }
+        messages = withDefaults(custom, bundled, fallback);
+        currentLocale = locale;
+    }
+
+    static YamlConfiguration withDefaults(YamlConfiguration custom, YamlConfiguration bundled, YamlConfiguration fallback) {
+        if (fallback != bundled) bundled.setDefaults(fallback);
+        custom.setDefaults(bundled);
+        return custom;
+    }
+
+    public static boolean isEnglish() {
+        return "en_US".equalsIgnoreCase(currentLocale);
+    }
+
+    public static String text(String zh, String en) {
+        return isEnglish() ? en : zh;
     }
 
     private static YamlConfiguration loadOrCopy(String locale) {
@@ -37,8 +53,7 @@ public final class Lang {
         }
         File target = new File(folder, locale + ".yml");
         if (!target.exists()) {
-            try {
-                InputStream in = ExAI.getInstance().getResource("lang/" + locale + ".yml");
+            try (InputStream in = ExAI.getInstance().getResource("lang/" + locale + ".yml")) {
                 if (in == null) {
                     return null;
                 }
@@ -74,9 +89,6 @@ public final class Lang {
             return key;
         }
         String value = messages.getString(key);
-        if (value == null && fallback != null) {
-            value = fallback.getString(key);
-        }
         return value == null ? key : translateColor(value);
     }
 

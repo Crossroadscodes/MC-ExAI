@@ -90,17 +90,17 @@ public class ChatKnowledgeCollector {
         // 1) 提问者对自己问题的回答表达感谢 → 立即初审并加分
         OpenQuestion mine = openQuestions.get(uuid);
         if (mine != null && mine.answerText != null && !mine.finalized
-                && isThanks(message) && now - mine.answerTime <= thanksWindowMillis()) {
+                && Config.containsKeyword(message, Config.autoCollectThanksKeywords) && now - mine.answerTime <= thanksWindowMillis()) {
             mine.thanked = true;
             mine.context = chatContext;
             triggerReview(mine);
             return;
         }
 
-        boolean isQuestion = isQuestion(message);
+        boolean isQuestion = Config.containsKeyword(message, Config.chatKeywords);
 
         // 2) 非问题、非感谢的消息 → 尝试作为别人待回答问题的候选回答
-        if (!isQuestion && !isThanks(message) && message.length() >= Config.autoCollectMinAnswerLength) {
+        if (!isQuestion && !Config.containsKeyword(message, Config.autoCollectThanksKeywords) && message.length() >= Config.autoCollectMinAnswerLength) {
             OpenQuestion target = findAnswerableQuestion(uuid, now);
             if (target != null) {
                 synchronized (target) {
@@ -202,27 +202,6 @@ public class ChatKnowledgeCollector {
 
     private static long thanksWindowMillis() {
         return Config.autoCollectThanksWindow * 1000L;
-    }
-
-    private static boolean isQuestion(String message) {
-        for (String keyword : Config.chatKeywords.split(",")) {
-            String kw = keyword.trim();
-            if (!kw.isEmpty() && message.contains(kw)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isThanks(String message) {
-        String lower = message.toLowerCase();
-        for (String keyword : Config.autoCollectThanksKeywords.split(",")) {
-            String kw = keyword.trim().toLowerCase();
-            if (!kw.isEmpty() && lower.contains(kw)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static String preview(String text) {

@@ -7,11 +7,21 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../../main/resources/web/admin.html'), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const renderer = script.slice(script.indexOf('function escapeHtml('), script.indexOf('function cliKey('));
-const browser = vm.createContext({});
+const browser = vm.createContext({ LANG: 'zh_CN' });
 browser.window = browser;
 const bundle = path.join(__dirname, '../../../target/classes/web/vendor/markdown-it/markdown-it.umd.min.js');
 vm.runInContext(fs.readFileSync(bundle, 'utf8'), browser);
 const renderMarkdown = vm.runInContext(renderer + '\nrenderMarkdown', browser);
+
+test('task checkbox labels follow the active language', () => {
+  try {
+    assert.match(renderMarkdown('- [x] Done'), /aria-label="任务"/);
+    browser.LANG = 'en_US';
+    assert.match(renderMarkdown('- [x] Done'), /aria-label="Task"/);
+  } finally {
+    browser.LANG = 'zh_CN';
+  }
+});
 
 test('renders the terminal table with headers, code and bold text', () => {
   const output = renderMarkdown([

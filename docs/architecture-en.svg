@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1080" width="1440" height="1080" role="img" aria-labelledby="title desc" lang="en">
+  <title id="title">ExAI system architecture and Agentic RAG routing</title>
+  <desc id="desc">Hybrid retrieval supplies evidence for player questions. The router calls a read-only agent only when the model declines to answer and a YAML allowlist exists. Administrators test questions and confirm configuration changes separately.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path fill="#52687c" d="M0 0L10 5 0 10Z"/></marker>
+    <style>
+      text{font-family:Arial,"Liberation Sans",sans-serif;fill:#172e43;font-size:18px}
+      .h{font-size:23px;font-weight:700}.b{font-weight:700;font-size:21px}
+      .small{font-size:16px;fill:#435b70}.code{font-family:Consolas,"Liberation Mono",monospace;font-size:17px;fill:#435b70}
+      .green{fill:#096354}.blue{fill:#1955a1}.purple{fill:#654095}
+      .node{fill:#fff;stroke:#c7d6df;stroke-width:1.5}
+      .edge{stroke:#52687c;stroke-width:2.4;fill:none;marker-end:url(#arrow)}
+      .link{stroke-dasharray:6 5}
+    </style>
+  </defs>
+  <rect width="1440" height="1080" rx="22" fill="#f6f9fc"/>
+  <text x="44" y="61" style="font-size:37px;font-weight:700">ExAI   System architecture</text>
+  <text x="1394" y="56" text-anchor="end" class="small">Minecraft / Spigot   ·   Java 8   ·   v2.0.1</text>
+  <rect x="40" y="87" width="1360" height="74" rx="14" fill="#19374f"/>
+  <text x="65" y="132" class="b" style="fill:#fff">Startup</text>
+  <text x="178" y="132" style="fill:#fff">Load settings → Connect storage and models → Build indexes asynchronously → Register handlers → Start optional Web UI</text>
+
+  <rect x="40" y="187" width="390" height="631" rx="18" fill="#e2f3ed"/>
+  <rect x="480" y="187" width="480" height="631" rx="18" fill="#e4efff"/>
+  <rect x="1010" y="187" width="390" height="631" rx="18" fill="#f0eafa"/>
+  <text x="62" y="227" class="h green">01   Knowledge ingestion</text>
+  <text x="502" y="227" class="h blue">02   Agentic RAG · Player questions</text>
+  <text x="1032" y="227" class="h purple">03   Web administration</text>
+
+  <g class="node">
+    <rect x="60" y="248" width="350" height="94" rx="11"/>
+    <rect x="60" y="375" width="350" height="94" rx="11"/>
+    <rect x="60" y="502" width="350" height="99" rx="11"/>
+    <rect x="60" y="634" width="350" height="105" rx="11"/>
+    <rect x="500" y="248" width="440" height="94" rx="11"/>
+    <rect x="500" y="375" width="440" height="94" rx="11"/>
+    <rect x="500" y="502" width="440" height="99" rx="11" style="fill:#1955a1;stroke:#1955a1"/>
+    <rect x="500" y="654" width="159" height="96" rx="11"/>
+    <rect x="680" y="654" width="260" height="96" rx="11"/>
+    <rect x="1030" y="248" width="350" height="94" rx="11"/>
+    <rect x="1030" y="375" width="350" height="94" rx="11"/>
+    <rect x="1030" y="502" width="350" height="99" rx="11"/>
+    <rect x="1030" y="634" width="350" height="116" rx="11"/>
+  </g>
+  <g class="edge">
+    <path d="M235 342V373"/><path d="M235 469V500"/><path d="M235 601V632"/>
+    <path d="M720 342V373"/><path d="M720 469V500"/>
+    <path d="M580 601V652"/><path d="M810 601V652"/>
+    <path d="M1205 342V373"/><path d="M1205 601V632"/>
+    <path d="M1380 295H1390V551H1382"/>
+    <path class="link" d="M410 685H455V422H498"/>
+    <path class="link" d="M1030 422H985V295H942"/>
+  </g>
+  <text x="78" y="281" class="b">Candidate answers</text>
+  <text x="78" y="316">Player submissions, chat and imports</text>
+  <text x="78" y="408" class="b">Review queue</text>
+  <text x="78" y="443">Staff approve entries in game</text>
+  <text x="78" y="536" class="b">Knowledge sources</text>
+  <text x="78" y="565" class="small">One document per approved Q&amp;A</text>
+  <text x="78" y="587" class="small">Include enabled plugin descriptions</text>
+  <text x="78" y="667" class="b">Async indexing</text>
+  <text x="78" y="697" class="code">GameKnowledgeBase</text>
+  <text x="78" y="722" class="code">VectorStore + Bm25Index</text>
+  <text x="62" y="788" class="small green">Rebuild indexes with cached embeddings</text>
+
+  <text x="519" y="280" class="b">Chat, dialogue or /exai question</text>
+  <text x="519" y="315">QuestionClassifier identifies questions</text>
+  <text x="519" y="408" class="b">Hybrid retrieval</text>
+  <text x="519" y="443">HybridRanker merges vector and BM25 ranks</text>
+  <text x="519" y="534" class="b" style="fill:white">Router · AnswerGenerator</text>
+  <text x="519" y="562" class="small" style="fill:white">Check evidence and whether the model declined.</text>
+  <text x="519" y="586" class="small" style="fill:white">Agent access requires a YAML allowlist.</text>
+  <text x="569" y="634" text-anchor="end" class="small blue">Answer</text>
+  <text x="820" y="634" class="small blue">Declined</text>
+  <text x="579" y="690" text-anchor="middle" class="b">KB answer</text>
+  <text x="579" y="724" text-anchor="middle" class="small">With sources</text>
+  <text x="810" y="690" text-anchor="middle" class="b">Read-only agent</text>
+  <text x="810" y="724" text-anchor="middle" class="small">Search allowlisted YAML</text>
+  <text x="720" y="788" text-anchor="middle" class="small blue">Log results. Public chat may skip unanswered questions.</text>
+
+  <text x="1048" y="281" class="b">HTTPS sign-in</text>
+  <text x="1048" y="316" class="code">WebServer + WebAuth</text>
+  <text x="1048" y="408" class="b">Dashboard and Q&amp;A tests</text>
+  <text x="1048" y="441" class="small">Knowledge, access lists, usage, traces</text>
+  <text x="1048" y="535" class="b">Web AI terminal</text>
+  <text x="1048" y="564" class="code">WebCli + LLMService</text>
+  <text x="1048" y="587" class="small">Skills, tool calls, corrections and resume</text>
+  <text x="1048" y="668" class="b">Configuration tools</text>
+  <text x="1048" y="698" class="code">PluginConfigTool</text>
+  <text x="1048" y="728">Inspect → Preview → Confirm edits</text>
+  <text x="1032" y="788" class="small purple">Admin and player permissions are separate</text>
+
+  <path class="edge" d="M45 850H86"/><text x="99" y="856" class="small">Main flow</text>
+  <path class="edge link" d="M261 850H302"/><text x="315" y="856" class="small">Shared services</text>
+  <text x="1389" y="856" text-anchor="end" class="small">The test terminal uses the same question routing as in-game chat.</text>
+  <rect x="40" y="882" width="1360" height="166" rx="15" fill="#e8eef4"/>
+  <path d="M477 904V1025M957 904V1025" stroke="#bfceda" stroke-width="1.5"/>
+  <text x="63" y="920" class="b">Storage and local files</text>
+  <text x="63" y="957">YAML or MySQL for entries and logs</text>
+  <text x="63" y="990" class="small">Local settings, sessions and vector cache</text>
+  <text x="63" y="1019" class="code">DataStorage · KnowledgeFileManager</text>
+  <text x="502" y="920" class="b">Models and external services</text>
+  <text x="502" y="957">LLMService for chat and vision</text>
+  <text x="502" y="990" class="small">DashScopeEmbedding for text vectors</text>
+  <text x="502" y="1019" class="small">Optional Vault integration for rewards</text>
+  <text x="983" y="920" class="b">Offline evaluation</text>
+  <text x="983" y="957">Logs → Labeled samples → Evaluation</text>
+  <text x="983" y="990" class="small">Knowledge snapshot only, no agent calls</text>
+  <text x="983" y="1019" class="code">RagEvaluationService</text>
+</svg>

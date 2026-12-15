@@ -2,6 +2,11 @@
 # Use & for color codes (will be translated to §)
 # Placeholders {0} {1} ... are replaced in order
 
+defaults:
+  chat-keywords: "?,？,how,what,why,where,who,whose,which,when,can,could,does,do,did,is,are,will,would,should,anyone"
+  chat-suffix: " (You can also chat with me directly from the menu.)"
+  currency-name: "Coins"
+
 prefix:
   system: "&c[System] &f"
   assistant: "&c[{0}]&f"
@@ -286,6 +291,8 @@ rag:
 
 # Chest-chat input pre-processing ({0}=player input)
 question-classifier:
+  named-subject-guidance: |-
+    An unfamiliar name can identify a custom server item, quest, or feature. A question about its use, how to obtain it, or where to find it can be a game question even when the category and question mark are omitted. Return true for questions such as "What is the Starfall Seal used for?", "濯清秋有什么用", and "星辉令怎么获得". A reference with no identifiable subject, such as "What is this used for?", still requires context.
   prompt: |-
     You are an input classifier for a Minecraft server assistant. Decide whether the player input below is a specific, answerable in-game question.
     Judge only the current input. No previous chat, held item, open menu, or player state is available. Do not invent omitted subjects or assume that an input is game-related merely because it came from a Minecraft server.

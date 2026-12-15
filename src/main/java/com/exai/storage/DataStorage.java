@@ -1,5 +1,6 @@
 package com.exai.storage;
 
+import com.exai.entity.AnswerMethod;
 import com.exai.entity.KnowledgeEntry;
 import com.exai.entity.LogEntry;
 import com.exai.entity.PendingReward;
@@ -34,9 +35,15 @@ public interface DataStorage {
         insertLog(playerName, playerInput, aiResponse, documentId, source, ragStatus, rawContext, "");
     }
 
-    void insertLog(String playerName, String playerInput, String aiResponse,
+    default void insertLog(String playerName, String playerInput, String aiResponse,
                    String documentId, String source, RagStatus ragStatus, String rawContext,
-                   String retrievalQuestion);
+                   String retrievalQuestion) {
+        insertLog(playerName, playerInput, aiResponse, documentId, source, ragStatus, rawContext,
+                retrievalQuestion, AnswerMethod.UNKNOWN);
+    }
+
+    void insertLog(String playerName, String playerInput, String aiResponse, String documentId, String source,
+                   RagStatus ragStatus, String rawContext, String retrievalQuestion, AnswerMethod answerMethod);
 
     int getLogTotalCount();
 

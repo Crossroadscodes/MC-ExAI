@@ -116,6 +116,8 @@ png/
 
 /FORUM.md
 
-# Local documentation and skills
-/docs/
+# Publish only the two architecture diagrams.
+/docs/*
+!/docs/architecture-zh.svg
+!/docs/architecture-en.svg
 /skills/

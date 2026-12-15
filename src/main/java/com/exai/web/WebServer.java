@@ -4,18 +4,23 @@ import com.exai.ExAI;
 import com.exai.config.Config;
 import com.exai.data.DataContainer;
 import com.exai.entity.LogEntry;
+import com.exai.entity.PlayerQuestion;
 import com.exai.entity.KnowledgeEntry;
 import com.exai.entity.PluginDescriptionEntry;
 import com.exai.evaluation.EvaluationAnnotationService;
 import com.exai.evaluation.EvaluationCase;
 import com.exai.evaluation.EvaluationTestStore;
 import com.exai.evaluation.ExpectedBehavior;
+import com.exai.generators.AnswerGenerator;
+import com.exai.i18n.Lang;
 import com.exai.manager.KnowledgeIdService;
 import com.exai.manager.KnowledgeFileManager;
 import com.exai.manager.KnowledgeIdService;
 import com.exai.manager.PluginDescriptionManager;
 import com.exai.manager.PluginHelpProbe;
 import com.exai.service.LLMService;
+import com.exai.service.QuestionClassifier;
+import com.exai.service.QuestionTrace;
 import com.exai.service.TokenUsageStore;
 import com.exai.evaluation.RagEvaluationService;
 import com.exai.utils.HttpJsonClient;
@@ -33,6 +38,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -41,6 +47,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Type;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
@@ -55,8 +62,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -123,6 +132,8 @@ public class WebServer {
             createProtectedContext("/api/config/model-context", WebServer::handleModelContext);
             createProtectedContext("/api/usage/daily", WebServer::handleDailyUsage);
             createProtectedContext("/api/files/list", WebServer::handleFileList);
+            createProtectedContext("/api/files/rag-agent", WebServer::handleRagAgentPath);
+            createProtectedContext("/api/files/player-question-test", WebServer::handlePlayerQuestionTest);
             createProtectedContext("/api/files/read", WebServer::handleFileRead);
             createProtectedContext("/api/files/write", WebServer::handleFileWrite);
             createProtectedContext("/api/cli/confirm-all", WebServer::handleCliConfirmAll);
@@ -155,11 +166,11 @@ public class WebServer {
             boundPort = Config.webuiPort;
             boundTlsFingerprint = tlsFingerprint();
             ExAI.getInstance().getLogger().info(
-                    "网页管理服务已启动: https://" + Config.webuiHost + ":" + Config.webuiPort);
+                    Lang.text("网页管理服务已启动: https://", "Web console listening at https://") + Config.webuiHost + ":" + Config.webuiPort);
         } catch (Exception e) {
             ExAI.getInstance().getLogger().warning(
-                    "网页管理服务启动失败(" + Config.webuiHost + ":" + Config.webuiPort
-                            + " 可能不可用或已被占用): " + e.getMessage());
+                    Lang.text("网页管理服务启动失败(", "Web console failed to start (") + Config.webuiHost + ":" + Config.webuiPort
+                            + Lang.text(" 可能不可用或已被占用): ", " may be unavailable or in use): ") + e.getMessage());
             server = null;
             if (executor != null) {
                 executor.shutdownNow();
@@ -397,6 +408,10 @@ public class WebServer {
                 sendText(ex, 404, "admin.html not found");
                 return;
             }
+            if (Lang.isEnglish()) {
+                page = new String(page, StandardCharsets.UTF_8)
+                        .replace("<html lang=\"zh-CN\">", "<html lang=\"en\">").getBytes(StandardCharsets.UTF_8);
+            }
             ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
             ex.getResponseHeaders().set("Cache-Control", "no-store");
             ex.getResponseHeaders().set("Content-Security-Policy",
@@ -447,7 +462,8 @@ public class WebServer {
             if ("GET".equalsIgnoreCase(method)) {
                 sendJson(ex, 200, buildConfigPayload());
             } else if ("POST".equalsIgnoreCase(method)) {
-                applyConfig(readBody(ex));
+                String body = readBody(ex);
+                synchronized (Config.class) { applyConfig(body); }
                 Map<String, Object> ok = new LinkedHashMap<>();
                 ok.put("ok", true);
                 sendJson(ex, 200, ok);
@@ -459,7 +475,7 @@ public class WebServer {
             err.put("ok", false);
             err.put("error", String.valueOf(e.getMessage()));
             sendJson(ex, 500, err);
-            ExAI.getInstance().getLogger().warning("网页管理服务处理 /api/config 出错: " + e.getMessage());
+            ExAI.getInstance().getLogger().warning(Lang.text("网页管理服务处理 /api/config 出错: ", "Web console error at /api/config: ") + e.getMessage());
         } finally {
             ex.close();
         }
@@ -551,10 +567,12 @@ public class WebServer {
             File base = pluginsRoot();
             File dir = resolveSafe(query(ex).get("path"));
             if (!dir.isDirectory()) {
-                sendError(ex, 404, "目录不存在");
+                sendError(ex, 404, Lang.text("目录不存在", "Directory not found"));
                 return;
             }
             List<Map<String, Object>> entries = new ArrayList<>();
+            RagAgentConfigFiles ragFiles = RagAgentConfigFiles.current();
+            java.util.Set<String> ragPaths = RagAgentConfigFiles.normalizedPaths(Config.ragAgentPaths);
             File[] files = dir.listFiles();
             if (files != null) {
                 Arrays.sort(files, (a, b) -> {
@@ -568,13 +586,30 @@ public class WebServer {
                     e.put("name", f.getName());
                     e.put("dir", f.isDirectory());
                     e.put("size", f.isDirectory() ? 0L : f.length());
-                    e.put("path", relPath(base, f));
+                    String path = relPath(base, f);
+                    e.put("path", path);
+                    if (f.isDirectory()) {
+                        try {
+                            java.util.Set<String> eligible = ragFiles.eligibleFilesIn(path);
+                            long allowed = eligible.stream().filter(ragPaths::contains).count();
+                            e.put("agentEligible", !eligible.isEmpty());
+                            e.put("agentAllowed", !eligible.isEmpty() && allowed == eligible.size());
+                            e.put("agentPartial", allowed > 0 && allowed < eligible.size());
+                        } catch (IOException | SecurityException error) {
+                            e.put("agentEligible", false);
+                        }
+                    } else {
+                        boolean agentAllowed = ragPaths.contains(path);
+                        e.put("agentAllowed", agentAllowed);
+                        e.put("agentEligible", agentAllowed || ragFiles.eligible(path));
+                    }
                     entries.add(e);
                 }
             }
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("path", relPath(base, dir));
             out.put("entries", entries);
+            out.put("agentAllowedPaths", ragPaths);
             sendJson(ex, 200, out);
         } catch (SecurityException se) {
             sendError(ex, 403, se.getMessage());
@@ -583,6 +618,44 @@ public class WebServer {
         } finally {
             ex.close();
         }
+    }
+
+    static void handleRagAgentPath(HttpExchange ex) throws IOException {
+        handleToolRequest(ex, "/api/files/rag-agent", "POST", request -> {
+            String requestedPath = requiredToolString(request, "path");
+            JsonElement directory = request.get("directory");
+            if (directory != null && (!directory.isJsonPrimitive() || !directory.getAsJsonPrimitive().isBoolean())) {
+                throw new ToolRequestException(Lang.text("directory 必须为布尔值", "directory must be a boolean"));
+            }
+            boolean folder = directory != null && directory.getAsBoolean();
+            String path = folder ? RagAgentConfigFiles.normalizeRelativePath(requestedPath)
+                    : RagAgentConfigFiles.normalize(requestedPath);
+            JsonElement allowed = request.get("allowed");
+            if (request.size() != (directory == null ? 2 : 3) || path == null || allowed == null || !allowed.isJsonPrimitive()
+                    || !allowed.getAsJsonPrimitive().isBoolean()) {
+                throw new ToolRequestException(Lang.text("请选择有效的路径和白名单状态。config.yml、config.yaml 不可加入白名单。", "Choose a valid path and allowlist state. config.yml and config.yaml cannot be added."));
+            }
+            try {
+                if (allowed.getAsBoolean()) {
+                    RagAgentConfigFiles files = RagAgentConfigFiles.current();
+                    java.util.Set<String> additions = folder ? files.eligibleFilesIn(path)
+                            : files.eligible(path) ? java.util.Collections.singleton(path) : java.util.Collections.emptySet();
+                    if (additions.isEmpty()) throw new ToolRequestException(Lang.text("此路径下没有可加入 Agent 白名单的 YAML 文件", "No eligible YAML files under this path"));
+                    Config.updateRagAgentPaths(additions, value -> false);
+                } else {
+                    Config.updateRagAgentPaths(java.util.Collections.emptyList(),
+                            value -> folder ? value.startsWith(path + "/") : value.equals(path));
+                }
+            } catch (java.nio.file.NoSuchFileException error) {
+                throw new ToolRequestException(Lang.text("此路径不存在", "Path not found"));
+            } catch (IOException error) {
+                throw new IllegalStateException("Unable to save RAG Agent allowlist", error);
+            }
+            JsonObject result = new JsonObject();
+            result.addProperty("ok", true);
+            result.add("agentAllowedPaths", GSON.toJsonTree(RagAgentConfigFiles.normalizedPaths(Config.ragAgentPaths)));
+            return result;
+        });
     }
 
     private static void handleFileRead(HttpExchange ex) throws IOException {
@@ -594,11 +667,11 @@ public class WebServer {
             File base = pluginsRoot();
             File f = resolveSafe(query(ex).get("path"));
             if (!f.isFile()) {
-                sendError(ex, 404, "文件不存在");
+                sendError(ex, 404, Lang.text("文件不存在", "File not found"));
                 return;
             }
             if (f.length() > MAX_READ_BYTES) {
-                sendError(ex, 413, "文件过大(>2MB)，请用其它工具编辑");
+                sendError(ex, 413, Lang.text("文件过大(>2MB)，请用其它工具编辑", "File exceeds 2 MB. Use another editor."));
                 return;
             }
             byte[] bytes;
@@ -628,21 +701,24 @@ public class WebServer {
             Type type = new TypeToken<Map<String, Object>>() {}.getType();
             Map<String, Object> req = GSON.fromJson(readBody(ex), type);
             if (req == null || req.get("path") == null) {
-                sendError(ex, 400, "缺少 path");
+                sendError(ex, 400, Lang.text("缺少 path", "Missing path"));
                 return;
             }
             File f = resolveSafe(String.valueOf(req.get("path")));
             if (f.isDirectory()) {
-                sendError(ex, 400, "目标是目录");
+                sendError(ex, 400, Lang.text("目标是目录", "The target is a directory"));
                 return;
             }
             String content = req.get("content") == null ? "" : String.valueOf(req.get("content"));
-            // 覆盖前留一个 .bak 备份
-            if (f.exists()) {
-                Files.copy(f.toPath(), new File(f.getPath() + ".bak").toPath(),
-                        StandardCopyOption.REPLACE_EXISTING);
+            synchronized (Config.class) {
+                // 覆盖前留一个 .bak 备份
+                if (f.exists()) {
+                    Files.copy(f.toPath(), new File(f.getPath() + ".bak").toPath(),
+                            StandardCopyOption.REPLACE_EXISTING);
+                }
+                Files.write(f.toPath(), content.getBytes(StandardCharsets.UTF_8));
+                SafeYamlSource.invalidate(f);
             }
-            Files.write(f.toPath(), content.getBytes(StandardCharsets.UTF_8));
             Map<String, Object> ok = new LinkedHashMap<>();
             ok.put("ok", true);
             sendJson(ex, 200, ok);
@@ -709,7 +785,7 @@ public class WebServer {
             }
             String id = query(ex).get("id");
             if (id == null || id.trim().isEmpty()) {
-                sendError(ex, 400, "Missing session id");
+                sendError(ex, 400, Lang.text("缺少会话 ID", "Missing session ID"));
                 return;
             }
             sendJson(ex, 200, WebAiSessionStore.transcript(id));
@@ -734,9 +810,9 @@ public class WebServer {
             String id = requiredToolString(parseToolRequest(readBody(ex)), "id");
             WebAiSessionStore.DeleteStatus status = WebCli.deleteSession(id);
             if (status == WebAiSessionStore.DeleteStatus.BUSY) {
-                sendError(ex, 409, "会话正在执行，请等待当前请求结束后再删除 / Conversation is busy; retry after it finishes");
+                sendError(ex, 409, Lang.text("会话正在执行，请等待当前请求结束后再删除", "Wait for the current request to finish before deleting this conversation."));
             } else if (status == WebAiSessionStore.DeleteStatus.NOT_FOUND) {
-                sendError(ex, 404, "会话不存在 / Conversation not found");
+                sendError(ex, 404, Lang.text("会话不存在", "Conversation not found"));
             } else {
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("ok", true);
@@ -745,11 +821,11 @@ public class WebServer {
                 sendJson(ex, 200, out);
             }
         } catch (IllegalArgumentException error) {
-            sendError(ex, 400, "会话 ID 或请求格式无效 / Invalid session id or request");
+            sendError(ex, 400, Lang.text("会话 ID 或请求格式无效", "Invalid session ID or request"));
         } catch (RuntimeException error) {
             java.util.logging.Logger.getLogger(WebServer.class.getName())
                     .log(java.util.logging.Level.WARNING, "Unable to delete Web AI conversation", error);
-            sendError(ex, 500, "会话删除失败，记录未从内存移除，请修复后重试 / Unable to delete conversation; retry after fixing storage");
+            sendError(ex, 500, Lang.text("会话删除失败，记录未从内存移除，请修复后重试", "Could not delete conversation. It remains in memory. Fix storage and retry."));
         } finally {
             ex.close();
         }
@@ -778,6 +854,10 @@ public class WebServer {
             WebCli.execStream(cmd, cwd, aiSessionId, new WebCli.StreamSink() {
                 @Override
                 public void meta(Map<String, Object> data) throws IOException { sendSse(os, "meta", data); }
+                @Override
+                public void toolError(String message) throws IOException {
+                    sendSse(os, "tool_error", java.util.Collections.singletonMap("message", message));
+                }
                 @Override
                 public void status(String message) throws IOException {
                     Map<String, Object> data = new LinkedHashMap<>();
@@ -816,6 +896,71 @@ public class WebServer {
         os.write(("event: " + event + "\n").getBytes(StandardCharsets.UTF_8));
         os.write(("data: " + GSON.toJson(data) + "\n\n").getBytes(StandardCharsets.UTF_8));
         os.flush();
+    }
+
+    static void handlePlayerQuestionTest(HttpExchange ex) throws IOException {
+        boolean streaming = false;
+        try {
+            if (!"/api/files/player-question-test".equals(ex.getRequestURI().getPath())) {
+                sendError(ex, 404, "Not Found");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                ex.getResponseHeaders().set("Allow", "POST");
+                sendError(ex, 405, "Method Not Allowed");
+                return;
+            }
+            JsonObject request = parseToolRequest(readBody(ex));
+            String question = requiredToolString(request, "question").trim();
+            if (request.size() != 1 || question.length() > 1000) {
+                throw new ToolRequestException(Lang.text("请输入不超过 1000 字符的问题", "Enter a question of at most 1000 characters"));
+            }
+            AnswerGenerator generator = Config.generator;
+            ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+            ex.getResponseHeaders().set("Cache-Control", "no-store");
+            ex.sendResponseHeaders(200, 0);
+            streaming = true;
+            OutputStream output = ex.getResponseBody();
+            AtomicBoolean finished = new AtomicBoolean();
+            QuestionTrace trace = (stage, details) -> {
+                synchronized (output) {
+                    if (finished.get()) return;
+                    Map<String, Object> event = new LinkedHashMap<>();
+                    event.put("stage", stage);
+                    event.put("details", new LinkedHashMap<>(details));
+                    try { sendSse(output, "trace", event); }
+                    catch (IOException error) { throw new UncheckedIOException(error); }
+                }
+            };
+            trace.event("classification_started");
+            QuestionClassifier.Result classification = generator == null ? QuestionClassifier.Result.UNAVAILABLE
+                    : new QuestionClassifier(Config.llm).classify(question);
+            trace.event("classification_finished", "status", classification.name());
+            String answer;
+            if (classification == QuestionClassifier.Result.NOT_QUESTION) {
+                answer = Lang.get("chat.not-a-question-empty");
+            } else if (classification == QuestionClassifier.Result.UNAVAILABLE) {
+                answer = Lang.get("chat.question-classifier-unavailable");
+            } else {
+                answer = generator.generateTracedAnswer(new PlayerQuestion(question), false, trace).getAnswer();
+            }
+            synchronized (output) {
+                finished.set(true);
+                sendPlayerTestMessage(output, "answer", answer);
+            }
+        } catch (ToolRequestException error) {
+            sendError(ex, 400, error.getMessage());
+        } catch (RuntimeException error) {
+            if (streaming) sendSse(ex.getResponseBody(), "error", new JsonObject());
+            else sendError(ex, 500, Lang.text("玩家问答测试失败", "Player question test failed"));
+        } finally {
+            ex.close();
+        }
+    }
+
+    private static void sendPlayerTestMessage(OutputStream output, String event, String text) throws IOException {
+        String message = Lang.get("chat.response", Config.assistantName, text);
+        sendSse(output, event, Collections.singletonMap("text", ChatColor.stripColor(message)));
     }
 
     private static void handleCli(HttpExchange ex) throws IOException {
@@ -986,7 +1131,7 @@ public class WebServer {
                 Map<String, Object> req = GSON.fromJson(readBody(ex), new TypeToken<Map<String, Object>>() {}.getType());
                 EvaluationCase item = parseEvaluationCase(req);
                 if (!EvaluationAnnotationService.isValid(item)) {
-                    sendError(ex, 400, "用例无效：ANSWER 需要答案和有效知识 ID，REFUSE 必须清空答案与 ID");
+                    sendError(ex, 400, Lang.text("用例无效：ANSWER 需要答案和有效知识 ID，REFUSE 必须清空答案与 ID", "Invalid case. ANSWER requires an answer and valid knowledge IDs. REFUSE requires both to be empty."));
                     return;
                 }
                 String fingerprint = stringValue(req.get("sourceLogFingerprint"));
@@ -1002,7 +1147,7 @@ public class WebServer {
                 Map<String, String> params = query(ex);
                 String id = params.get("id");
                 if (id == null || id.trim().isEmpty()) {
-                    sendError(ex, 400, "缺少用例 ID");
+                    sendError(ex, 400, Lang.text("缺少用例 ID", "Missing case ID"));
                     return;
                 }
                 Map<String, Object> out = new LinkedHashMap<>();
@@ -1039,6 +1184,7 @@ public class WebServer {
                     row.put("createTime", log.getCreateTime());
                     row.put("source", log.getSource());
                     row.put("status", log.getRagStatus().name());
+                    row.put("answerMethod", log.getAnswerMethod().name());
                     String retrievalQuestion = log.getRetrievalQuestion() == null
                             ? "" : log.getRetrievalQuestion().trim();
                     row.put("playerInput", log.getPlayerInput());
@@ -1074,7 +1220,7 @@ public class WebServer {
             Map<String, Object> req = GSON.fromJson(readBody(ex), new TypeToken<Map<String, Object>>() {}.getType());
             Object rawItems = req == null ? null : req.get("items");
             if (!(rawItems instanceof List) || ((List<?>) rawItems).isEmpty()) {
-                sendError(ex, 400, "请选择至少一条日志");
+                sendError(ex, 400, Lang.text("请选择至少一条日志", "Select at least one log entry"));
                 return;
             }
             List<Map<String, Object>> results = new ArrayList<>();
@@ -1082,15 +1228,15 @@ public class WebServer {
             for (Object raw : (List<?>) rawItems) {
                 Map<String, Object> result = new LinkedHashMap<>();
                 try {
-                    if (!(raw instanceof Map)) throw new IllegalArgumentException("日志条目格式无效");
+                    if (!(raw instanceof Map)) throw new IllegalArgumentException(Lang.text("日志条目格式无效", "Invalid log entry format"));
                     @SuppressWarnings("unchecked") Map<String, Object> entry = (Map<String, Object>) raw;
                     result.put("sourceLogFingerprint", stringValue(entry.get("sourceLogFingerprint")));
                     EvaluationCase item = parseEvaluationCase(entry);
                     if (!EvaluationAnnotationService.isValid(item)) {
-                        throw new IllegalArgumentException("ANSWER 需要答案和有效知识 ID；REFUSE 必须清空答案与 ID");
+                        throw new IllegalArgumentException(Lang.text("ANSWER 需要答案和有效知识 ID；REFUSE 必须清空答案与 ID", "ANSWER requires an answer and valid knowledge IDs. Clear both for REFUSE."));
                     }
                     String fingerprint = stringValue(entry.get("sourceLogFingerprint"));
-                    if (fingerprint.trim().isEmpty()) throw new IllegalArgumentException("日志指纹缺失");
+                    if (fingerprint.trim().isEmpty()) throw new IllegalArgumentException(Lang.text("日志指纹缺失", "Missing log fingerprint"));
                     EvaluationCase saved = EvaluationTestStore.upsert(fingerprint, item);
                     result.put("ok", true);
                     result.put("case", evaluationCaseMap(saved));
@@ -1120,7 +1266,7 @@ public class WebServer {
             }
             String id = query(ex).get("id");
             if (id == null || id.trim().isEmpty()) {
-                sendError(ex, 400, "缺少知识 ID");
+                sendError(ex, 400, Lang.text("缺少知识 ID", "Missing knowledge ID"));
                 return;
             }
             Map<String, Object> out = new LinkedHashMap<>();
@@ -1130,7 +1276,7 @@ public class WebServer {
                     if (name.equals(plugin.getName()) && plugin.isEnabled()
                             && plugin.getDescription() != null && !plugin.getDescription().trim().isEmpty()) {
                         out.put("id", id);
-                        out.put("question", plugin.getName() + " 插件描述");
+                        out.put("question", plugin.getName() + Lang.text(" 插件描述", " plugin description"));
                         out.put("content", plugin.getDescription());
                         sendJson(ex, 200, out);
                         return;
@@ -1149,14 +1295,14 @@ public class WebServer {
                     }
                 }
             }
-            sendError(ex, 404, "未找到该知识 ID 对应的知识块");
+            sendError(ex, 404, Lang.text("未找到该知识 ID 对应的知识块", "No knowledge entry matches this ID"));
         } catch (Exception e) {
             sendError(ex, 500, safeMessage(e));
         } finally { ex.close(); }
     }
 
     private static EvaluationCase parseEvaluationCase(Map<String, Object> req) {
-        if (req == null) throw new IllegalArgumentException("请求内容无效");
+        if (req == null) throw new IllegalArgumentException(Lang.text("请求内容无效", "Invalid request body"));
         EvaluationCase item = new EvaluationCase();
         item.setId(stringValue(req.get("id")));
         item.setEnabled(!Boolean.FALSE.equals(req.get("enabled"))
@@ -1166,7 +1312,7 @@ public class WebServer {
             item.setExpectedBehavior(ExpectedBehavior.valueOf(
                     stringValue(req.get("behavior")).trim().toUpperCase(java.util.Locale.ROOT)));
         } catch (Exception e) {
-            throw new IllegalArgumentException("预期行为必须是 ANSWER 或 REFUSE");
+            throw new IllegalArgumentException(Lang.text("预期行为必须是 ANSWER 或 REFUSE", "Expected behavior must be ANSWER or REFUSE"));
         }
         item.setReferenceAnswer(stringValue(req.get("answer")).trim());
         Object rawIds = req.get("knowledgeIds");
@@ -1199,7 +1345,7 @@ public class WebServer {
 
     private static String safeMessage(Exception e) {
         String message = e.getMessage();
-        return message == null || message.trim().isEmpty() ? "请求处理失败" : message;
+        return message == null || message.trim().isEmpty() ? Lang.text("请求处理失败", "Request failed") : message;
     }
 
     private static void sendError(HttpExchange ex, int code, String msg) throws IOException {
@@ -1293,24 +1439,24 @@ public class WebServer {
             Map<String, Object> req = GSON.fromJson(readBody(ex), new TypeToken<Map<String, Object>>() {}.getType());
             String name = req == null || req.get("name") == null ? "" : String.valueOf(req.get("name")).trim();
             if (name.isEmpty()) {
-                sendError(ex, 400, "name 不能为空");
+                sendError(ex, 400, Lang.text("name 不能为空", "Name is required"));
                 return;
             }
             org.bukkit.plugin.Plugin p = Bukkit.getPluginManager().getPlugin(name);
             if (p == null) {
-                sendError(ex, 400, "插件未安装或未在线: " + name);
+                sendError(ex, 400, Lang.text("插件未安装或未在线: ", "Plugin missing or disabled: ") + name);
                 return;
             }
             String version = p.getDescription().getVersion();
             // 在 Web 线程上抓取：captureHelp 内部只把每次命令分发短暂切到主线程，等待与清洗都在本线程
             String raw = PluginHelpProbe.captureHelp(p);
             if (raw == null || raw.trim().isEmpty()) {
-                sendError(ex, 400, "未能抓取到 " + name + " 的 help 输出，请手动填写");
+                sendError(ex, 400, Lang.text("未能抓取到 ", "Could not capture help for ") + name + Lang.text(" 的 help 输出，请手动填写", ". Enter the description manually."));
                 return;
             }
             String desc = PluginDescriptionManager.summarizeHelp(name, version, raw);
             if (desc == null) {
-                sendError(ex, 502, "大模型未返回描述（请检查 LLM 配置）");
+                sendError(ex, 502, Lang.text("大模型未返回描述（请检查 LLM 配置）", "The model returned no description. Check LLM settings."));
                 return;
             }
             PluginDescriptionManager.setDescription(name, desc);
@@ -1346,14 +1492,14 @@ public class WebServer {
                 r.put("name", name);
                 if (raw == null || raw.trim().isEmpty()) {
                     r.put("ok", false);
-                    r.put("error", "未抓取到 help 输出");
+                    r.put("error", Lang.text("未抓取到 help 输出", "No help output captured"));
                     results.add(r);
                     continue;
                 }
                 String desc = PluginDescriptionManager.summarizeHelp(name, version, raw);
                 if (desc == null) {
                     r.put("ok", false);
-                    r.put("error", "大模型未返回");
+                    r.put("error", Lang.text("大模型未返回", "No model response"));
                     results.add(r);
                     continue;
                 }
@@ -1449,7 +1595,7 @@ public class WebServer {
             String question = req == null || req.get("question") == null ? "" : String.valueOf(req.get("question")).trim();
             String answer = req == null || req.get("answer") == null ? "" : String.valueOf(req.get("answer")).trim();
             if (question.isEmpty() || answer.isEmpty()) {
-                sendError(ex, 400, "问题和答案都不能为空");
+                sendError(ex, 400, Lang.text("问题和答案都不能为空", "Both question and answer are required"));
                 return;
             }
             KnowledgeFileManager.append(new KnowledgeEntry(question, answer, "", System.currentTimeMillis()));
@@ -1474,7 +1620,7 @@ public class WebServer {
             String question = req == null || req.get("question") == null ? "" : String.valueOf(req.get("question")).trim();
             String answer = req == null || req.get("answer") == null ? "" : String.valueOf(req.get("answer")).trim();
             if (index < 0 || question.isEmpty() || answer.isEmpty()) {
-                sendError(ex, 400, "参数无效");
+                sendError(ex, 400, Lang.text("参数无效", "Invalid arguments"));
                 return;
             }
             KnowledgeFileManager.updateByIndex(index, new KnowledgeEntry(question, answer, "", System.currentTimeMillis()));
@@ -1497,7 +1643,7 @@ public class WebServer {
             Map<String, Object> req = GSON.fromJson(readBody(ex), new TypeToken<Map<String, Object>>() {}.getType());
             int index = toInt(req == null ? null : req.get("index"), -1);
             if (index < 0) {
-                sendError(ex, 400, "index 无效");
+                sendError(ex, 400, Lang.text("index 无效", "Invalid index"));
                 return;
             }
             KnowledgeFileManager.deleteByIndex(index);
@@ -1517,11 +1663,11 @@ public class WebServer {
                 return;
             }
             if (!"mysql".equalsIgnoreCase(Config.storageType)) {
-                sendError(ex, 400, "请先在配置中把存储切到 mysql 再迁移");
+                sendError(ex, 400, Lang.text("请先在配置中把存储切到 mysql 再迁移", "Switch storage to MySQL before migrating"));
                 return;
             }
             if (DataContainer.storage == null) {
-                sendError(ex, 500, "存储未就绪");
+                sendError(ex, 500, Lang.text("存储未就绪", "Storage is not ready"));
                 return;
             }
             List<KnowledgeEntry> knowledge = KnowledgeFileManager.readAllFromFile();
@@ -1693,12 +1839,12 @@ public class WebServer {
     @SuppressWarnings("unchecked")
     private static void applyConfig(String body) {
         if (KnowledgeIdService.isRunning() || RagEvaluationService.isRunning()) {
-            throw new IllegalStateException("知识 ID 或 RAG 评估任务运行期间不能重载配置");
+            throw new IllegalStateException(Lang.text("知识 ID 或 RAG 评估任务运行期间不能重载配置", "Wait for knowledge ID generation or RAG evaluation to finish before reloading"));
         }
         Type type = new TypeToken<Map<String, Object>>() {}.getType();
         Map<String, Object> req = GSON.fromJson(body, type);
         if (req == null) {
-            throw new IllegalArgumentException("空请求体");
+            throw new IllegalArgumentException(Lang.text("空请求体", "Empty request body"));
         }
 
         // 按 schema 已知字段，按类型写回

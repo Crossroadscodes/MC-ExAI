@@ -3,6 +3,7 @@ package com.exai.storage;
 import com.exai.config.Config;
 import com.exai.data.DataContainer;
 import com.exai.data.KnowledgeQueue;
+import com.exai.entity.AnswerMethod;
 import com.exai.entity.KnowledgeEntry;
 import com.exai.entity.LogEntry;
 import com.exai.entity.PendingReward;
@@ -67,8 +68,10 @@ public class MysqlStorage implements DataStorage {
                     "document_id TEXT, " +
                     "source VARCHAR(50), " +
                     "rag_status VARCHAR(32) DEFAULT 'UNKNOWN', " +
+                    "answer_method VARCHAR(32) DEFAULT 'UNKNOWN', " +
                     "create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP" +
                     ")");
+            addColumnIfMissing(connection, "exai_log", "answer_method", "VARCHAR(32) DEFAULT 'UNKNOWN'");
             addColumnIfMissing(connection, "exai_log", "rag_status", "VARCHAR(32) DEFAULT 'UNKNOWN'");
             widenLogDocumentId(connection);
             System.out.println(Lang.get("log.log-table-ok"));
@@ -220,7 +223,7 @@ public class MysqlStorage implements DataStorage {
                 pstmt.executeBatch();
             }
         } catch (SQLException e) {
-            throw new RuntimeException("写入知识库到数据库失败: " + e.getMessage(), e);
+            throw new RuntimeException(Lang.text("写入知识库到数据库失败: ", "Failed to write knowledge to MySQL: ") + e.getMessage(), e);
         }
     }
 
@@ -247,7 +250,7 @@ public class MysqlStorage implements DataStorage {
                 pstmt.executeBatch();
             }
         } catch (SQLException e) {
-            throw new RuntimeException("导出插件描述到数据库失败: " + e.getMessage(), e);
+            throw new RuntimeException(Lang.text("导出插件描述到数据库失败: ", "Failed to export plugin descriptions to MySQL: ") + e.getMessage(), e);
         }
     }
 
@@ -456,9 +459,9 @@ public class MysqlStorage implements DataStorage {
     @Override
     public void insertLog(String playerName, String playerInput, String aiResponse,
                           String documentId, String source, RagStatus ragStatus, String rawContext,
-                          String retrievalQuestion) {
-        String insertSQL = "INSERT INTO exai_log (player_name, player_input, ai_response, document_id, source, rag_status, raw_context, retrieval_question) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+                          String retrievalQuestion, AnswerMethod answerMethod) {
+        String insertSQL = "INSERT INTO exai_log (player_name, player_input, ai_response, document_id, source, rag_status, raw_context, retrieval_question, answer_method) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (Connection connection = sql.getConnection();
              PreparedStatement pstmt = connection.prepareStatement(insertSQL)) {
             pstmt.setString(1, playerName);
@@ -468,6 +471,7 @@ public class MysqlStorage implements DataStorage {
             pstmt.setString(5, source);
             pstmt.setString(6, (ragStatus == null ? RagStatus.UNKNOWN : ragStatus).name());
             pstmt.setString(7, rawContext == null ? "" : rawContext);
+            pstmt.setString(9, (answerMethod == null ? AnswerMethod.UNKNOWN : answerMethod).name());
             pstmt.setString(8, retrievalQuestion == null ? "" : retrievalQuestion);
             pstmt.executeUpdate();
         } catch (SQLException e) {
@@ -495,7 +499,7 @@ public class MysqlStorage implements DataStorage {
     @Override
     public List<LogEntry> getLogPage(int page, int pageSize) {
         List<LogEntry> list = new ArrayList<>();
-        String querySQL = "SELECT id, player_name, player_input, ai_response, document_id, source, rag_status, create_time, raw_context, retrieval_question " +
+        String querySQL = "SELECT id, player_name, player_input, ai_response, document_id, source, rag_status, create_time, raw_context, retrieval_question, answer_method " +
                 "FROM exai_log ORDER BY id DESC LIMIT ? OFFSET ?";
         try (Connection connection = sql.getConnection();
              PreparedStatement pstmt = connection.prepareStatement(querySQL)) {
@@ -514,6 +518,7 @@ public class MysqlStorage implements DataStorage {
                             rs.getTimestamp("create_time") == null ? "" : rs.getTimestamp("create_time").toString(),
                             rs.getString("raw_context")
                     );
+                    entry.setAnswerMethod(AnswerMethod.fromString(rs.getString("answer_method")));
                     String retrievalQuestion = rs.getString("retrieval_question");
                     entry.setRetrievalQuestion(retrievalQuestion == null ? "" : retrievalQuestion);
                     list.add(entry);

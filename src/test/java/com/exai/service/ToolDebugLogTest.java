@@ -57,7 +57,7 @@ public class ToolDebugLogTest {
     }
 
     private JsonObject call() {
-        return ToolConversationTest.tool("call1", "get_yaml_value").getAsJsonArray("tool_calls").get(0).getAsJsonObject();
+        return ToolConversationTest.tool("call1", "search_config").getAsJsonArray("tool_calls").get(0).getAsJsonObject();
     }
 
     private LLMService.ToolChatResult run(ToolConversation state, LLMService.ToolExecutor executor) {
@@ -139,7 +139,7 @@ public class ToolDebugLogTest {
 
     @Test public void rawSearchMetricsAreLoggedWithoutPatternsCursorOrSnippets() throws Exception {
         JsonObject call = call();
-        call.getAsJsonObject("function").addProperty("name", "search_file_content");
+        call.getAsJsonObject("function").addProperty("name", "search_config");
         call.getAsJsonObject("function").addProperty("arguments",
                 "{\"regex\":true,\"keyword\":\"secret-pattern\",\"cursor\":\"secret-cursor\"}");
         ToolDebugLog.Call trace = ToolDebugLog.start("model", new ToolConversation(), call, false);
@@ -222,7 +222,7 @@ public class ToolDebugLogTest {
             if ("checkpoint".equals(event.get("stage").getAsString()) && "tool_result".equals(event.get("checkpoint").getAsString())) {
                 saved = index;
                 assertEquals("call1", event.get("callId").getAsString());
-                assertEquals("get_yaml_value", event.get("tool").getAsString());
+                assertEquals("search_config", event.get("tool").getAsString());
             }
             if (event.get("iteration").getAsInt() == 2 && "context_prepare".equals(event.get("stage").getAsString())) nextContext = index;
             if (event.get("iteration").getAsInt() == 2 && "model_request".equals(event.get("stage").getAsString())) {
@@ -300,7 +300,7 @@ public class ToolDebugLogTest {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/chat/completions", exchange -> {
             String delta = requests.incrementAndGet() == 1
-                    ? "{\"tool_calls\":[{\"index\":0,\"id\":\"call\",\"function\":{\"name\":\"list_yaml_keys\",\"arguments\":\"{}\"}}]}"
+                    ? "{\"tool_calls\":[{\"index\":0,\"id\":\"call\",\"function\":{\"name\":\"search_config\",\"arguments\":\"{\\\"action\\\":\\\"list_files\\\"}\"}}]}"
                     : "{\"content\":\"private-model-content\"}";
             String stream = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
                     + "data: {\"choices\":[{\"delta\":" + delta + "}]}\n\n"

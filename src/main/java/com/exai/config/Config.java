@@ -12,23 +12,38 @@ import com.exai.manager.GameDataLoader;
 import com.exai.manager.GameKnowledgeBase;
 import com.exai.service.LLMService;
 import com.exai.service.KnowledgeReviewService;
+import com.exai.service.SkillRegistry;
 import com.exai.command.Commands;
 import com.exai.storage.MysqlStorage;
 import com.exai.storage.YamlStorage;
 import com.exai.web.WebServer;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.HashSet;
+import java.util.function.Predicate;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class Config {
     private static final AtomicLong KNOWLEDGE_BUILD_VERSION = new AtomicLong();
     public static FileConfiguration config;
+    public static final String RAG_AGENT_PATHS = "knowledge.agenticRag.allowedConfigPaths";
+    public static volatile List<String> ragAgentPaths = Collections.emptyList();
     public static volatile GameKnowledgeBase knowledgeBase;
     public static AnswerGenerator generator;
     public static String storageType;
@@ -57,7 +72,7 @@ public class Config {
     public static String chatKeywords;
     public static int chatResponseCD;
     public static String chatResponseSuffix;
-    public static String language;
+    public static volatile String language;
     // 公屏问答自动采集
     public static KnowledgeReviewService reviewer;
     public static boolean autoCollectEnabled;
@@ -78,7 +93,9 @@ public class Config {
     public static String documentImportVisionModel;
     public static LLMService visionLlm;
     // 网页管理服务
+    public static final SkillRegistry webSkills = new SkillRegistry();
     public static int webAiMaxIterations = 20;
+    public static volatile String webAiRipgrepExecutable = "rg";
     public static volatile boolean webAiDebug = false;
     public static int webAiRecentMessageGroups = 8;
     public static int webAiSummaryMaxChars = 4000;
@@ -94,10 +111,44 @@ public class Config {
     public static int evaluationPassScore;
     public static int evaluationResultRetention;
 
+    static String localizedDefault(String configured, String legacy, String key, Object... arguments) {
+        if (configured == null || "@lang".equals(configured) || legacy.equals(configured)) {
+            return Lang.get(key, arguments);
+        }
+        return configured;
+    }
+
+    public static String guiTitle() {
+        return localizedDefault(config.getString("gui.title"), "ExAI 对话助手", "gui.default-title", assistantName);
+    }
+
+    public static boolean containsKeyword(String message, String keywords) {
+        if (message == null || keywords == null) return false;
+        String text = message.toLowerCase(java.util.Locale.ROOT);
+        for (String token : keywords.split(",")) {
+            String word = token.trim().toLowerCase(java.util.Locale.ROOT);
+            if (word.isEmpty()) continue;
+            for (int pos = text.indexOf(word); pos >= 0; pos = text.indexOf(word, pos + 1)) {
+                int end = pos + word.length();
+                if (pos > 0 && wordChar(word.charAt(0)) && wordChar(text.charAt(pos - 1))) continue;
+                if (end < text.length() && wordChar(word.charAt(word.length() - 1)) && wordChar(text.charAt(end))) continue;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean wordChar(char ch) {
+        return ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_';
+    }
+
     public static void loadAll() {
         try {
-            loadConfig();
-            config = ExAI.getInstance().getConfig();
+            synchronized (Config.class) {
+                loadConfig();
+                config = ExAI.getInstance().getConfig();
+                ragAgentPaths = Collections.unmodifiableList(config.getStringList(RAG_AGENT_PATHS));
+            }
             language = config.getString("language", "zh_CN");
             Lang.load(language);
 
@@ -135,10 +186,13 @@ public class Config {
             embeddingModel = config.getString("embedding.model", DashScopeEmbedding.DEFAULT_MODEL);
             embeddingDimensions = config.getInt("embedding.dimensions", DashScopeEmbedding.DEFAULT_DIMENSIONS);
             llmTemperature = config.getDouble("llm.temperature", 0.3);
-            chatKeywords = config.getString("llm.chatKeywords", "吗,呢,什么,怎么,如何,为什么,？,?");
+            chatKeywords = localizedDefault(config.getString("llm.chatKeywords"),
+                    "吗,呢,么,嘛,咋,啥,谁,哪,哪里,哪儿,哪个,多少,多久,为何,为啥,为什么,如何,怎么,怎么办,怎么做,怎么用,怎么样,怎么回事,怎么搞,是不是,是否,能不能,可不可以,？,?",
+                    "defaults.chat-keywords");
             chatResponseCD = config.getInt("llm.chatResponseCD", 60);
             chatResponseEnabled = config.getBoolean("llm.chatResponseEnabled", true);
-            chatResponseSuffix = config.getString("llm.chatResponseSuffix", "");
+            chatResponseSuffix = localizedDefault(config.getString("llm.chatResponseSuffix"),
+                    "(可以通过菜单直接与我对话哦~，这个后缀可以修改成任意内容)", "defaults.chat-suffix");
             minSimilarity = config.getDouble("knowledge.minSimilarity", 0.35);
             int configuredMaxDocs = config.getInt("knowledge.maxDocs", 3);
             maxDocs = configuredMaxDocs > 0 ? configuredMaxDocs : 3;
@@ -160,7 +214,8 @@ public class Config {
             hybridCandidatePoolSize = Math.max(maxDocs,
                     configuredCandidatePool > 0 ? configuredCandidatePool : 10);
             maxPendingKnowledgePerPlayer = config.getInt("knowledge.maxPendingKnowledgePerPlayer", 30);
-            currencyName = config.getString("knowledge.knowledgeReview.rewards.vault.currencyName", "Coin");
+            currencyName = localizedDefault(config.getString("knowledge.knowledgeReview.rewards.vault.currencyName"),
+                    "微光币", "defaults.currency-name");
             opPermission = config.getString("knowledge.knowledgeReview.opPermission", "exai.op");
             autoCollectEnabled = config.getBoolean("knowledge.autoCollect.enabled", true);
             autoCollectAnswerWindow = config.getInt("knowledge.autoCollect.answerWindowSeconds", 60);
@@ -178,6 +233,7 @@ public class Config {
             documentImportVisionModel = config.getString("knowledge.documentImport.visionModel", "").trim();
             assistantName = config.getString("assistant.name", "ExAI");
             webAiMaxIterations = Math.max(1, config.getInt("webui.ai.maxIterations", 20));
+            webAiRipgrepExecutable = config.getString("webui.ai.ripgrepExecutable", "rg").trim();
             webAiDebug = config.getBoolean("webui.ai.debug", false);
             webAiRecentMessageGroups = Math.max(1, config.getInt("webui.ai.recentMessageGroups", 8));
             webAiSummaryMaxChars = Math.max(256, config.getInt("webui.ai.summaryMaxChars", 4000));
@@ -218,6 +274,7 @@ public class Config {
             generator = new AnswerGenerator(llm);
             reviewer = new KnowledgeReviewService(llm);
             PlayerListener.registerIfNeeded(ExAI.getInstance());
+            webSkills.reload(ExAI.getInstance().getDataFolder().toPath(), ExAI.getInstance().getLogger());
             WebServer.apply();
             if (webuiEnabled && activeLlm.isConfigured()) {
                 Bukkit.getScheduler().runTaskAsynchronously(ExAI.getInstance(), () -> {
@@ -238,6 +295,39 @@ public class Config {
     public static void loadConfig() {
         ExAI.getInstance().saveDefaultConfig();
         ExAI.getInstance().reloadConfig();
+    }
+
+    public static synchronized void updateRagAgentPaths(Collection<String> additions, Predicate<String> remove) throws IOException {
+        Path target = ExAI.getInstance().getDataFolder().toPath().resolve("config.yml");
+        YamlConfiguration disk = new YamlConfiguration();
+        try {
+            disk.load(target.toFile());
+        } catch (InvalidConfigurationException error) {
+            throw new IOException("Cannot update allowlist in malformed config.yml", error);
+        }
+        List<String> paths = disk.getStringList(RAG_AGENT_PATHS);
+        boolean changed = paths.removeIf(value -> remove.test(value.replace('\\', '/')));
+        Set<String> existing = new HashSet<>();
+        for (String path : paths) existing.add(path.replace('\\', '/'));
+        for (String path : additions) {
+            if (existing.add(path)) changed |= paths.add(path);
+        }
+        if (changed) {
+            disk.set(RAG_AGENT_PATHS, paths);
+            Path temp = Files.createTempFile(target.getParent(), "rag-agent-paths-", ".tmp");
+            try {
+                disk.save(temp.toFile());
+                try {
+                    Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException error) {
+                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        }
+        config.set(RAG_AGENT_PATHS, paths);
+        ragAgentPaths = Collections.unmodifiableList(new ArrayList<>(paths));
     }
 
     /**

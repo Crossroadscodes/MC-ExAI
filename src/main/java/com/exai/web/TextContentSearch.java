@@ -1,5 +1,7 @@
 package com.exai.web;
 
+import com.exai.i18n.Lang;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -42,7 +44,8 @@ import java.util.List;
 import java.util.Set;
 
 final class TextContentSearch {
-    private static final int FILE_BUDGET = 100;
+    static final int DEFAULT_RESULT_LIMIT = 30;
+    static final int MAX_RESULT_LIMIT = 100;
     private static final long BYTE_BUDGET = 16L * 1024 * 1024;
     private static final byte[] CURSOR_KEY = cursorKey();
 
@@ -63,14 +66,73 @@ final class TextContentSearch {
     }
 
     static JsonObject search(File root, File scope, JsonObject args) throws IOException {
-        return search(root, scope, Request.parse(args), FILE_BUDGET, BYTE_BUDGET);
+        return search(root, scope, Request.parse(args), BYTE_BUDGET);
     }
 
     static JsonObject search(File root, File scope, Request request) throws IOException {
-        return search(root, scope, request, FILE_BUDGET, BYTE_BUDGET);
+        return search(root, scope, request, BYTE_BUDGET);
     }
 
-    static JsonObject search(File root, File scope, Request request, int fileBudget, long byteBudget) throws IOException {
+    static JsonObject searchForAdmin(File root, File scope, Request request, String ripgrepExecutable) throws IOException {
+        return search(root, scope, request, BYTE_BUDGET, ripgrepExecutable);
+    }
+
+    static JsonObject listFiles(File root, File scope, Request request) throws IOException {
+        Path base = root.getCanonicalFile().toPath();
+        Path target = scope.toPath().toAbsolutePath().normalize();
+        ConfigPaths.requireInsideRoot(base, target);
+        if (!Files.readAttributes(target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isDirectory()) {
+            throw new ToolArgumentException("directory", Lang.text("list_files 的 directory 必须是目录。", "directory must be a directory for list_files."));
+        }
+        String fingerprint = request.fingerprint(base, target);
+        Cursor resume = Cursor.decode(request.cursor, fingerprint, base, target);
+        Stats stats = new Stats(base);
+        Traversal traversal = new Traversal(base, target, stats);
+        JsonArray files = new JsonArray();
+        Cursor position = null;
+        boolean foundResume = resume == null;
+        boolean reachedLimit = false;
+        Path file;
+        while ((file = traversal.next()) != null) {
+            String relative = relative(base, file);
+            if (!foundResume) {
+                if (relative.equals(resume.file)) foundResume = true;
+                continue;
+            }
+            stats.scannedFiles++;
+            if (!request.terms.isEmpty() && request.match(relative) < 0) continue;
+            BasicFileAttributes attributes;
+            try {
+                attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!attributes.isRegularFile()) continue;
+            } catch (IOException | SecurityException error) {
+                stats.skip(file, error instanceof java.nio.file.AccessDeniedException || error instanceof SecurityException
+                        ? "access_denied" : "io_error");
+                continue;
+            }
+            if (files.size() == request.limit) { reachedLimit = true; break; }
+            files.add(relative);
+            position = Cursor.end(fingerprint, relative, attributes);
+        }
+        if (!foundResume) throw new SearchFailure("SEARCH_CHANGED");
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.addProperty("scope", relative(base, target));
+        out.add("files", files);
+        out.addProperty("matched_files", files.size());
+        out.addProperty("scanned_files", stats.scannedFiles);
+        out.addProperty("scan_complete", !reachedLimit);
+        out.addProperty("skipped_files", stats.skippedCount);
+        if (reachedLimit) out.addProperty("next_cursor", position.encode());
+        return out;
+    }
+
+    static JsonObject search(File root, File scope, Request request, long byteBudget) throws IOException {
+        return search(root, scope, request, byteBudget, "");
+    }
+
+    private static JsonObject search(File root, File scope, Request request, long byteBudget,
+                                     String ripgrepExecutable) throws IOException {
         long started = System.nanoTime();
         Path base = root.getCanonicalFile().toPath();
         Path target = scope.toPath().toAbsolutePath().normalize();
@@ -78,6 +140,9 @@ final class TextContentSearch {
         BasicFileAttributes scopeAttributes = Files.readAttributes(target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         String fingerprint = request.fingerprint(base, target);
         Cursor resume = Cursor.decode(request.cursor, fingerprint, base, target);
+        long prefilterStart = System.currentTimeMillis();
+        Set<Path> prefilter = !request.regex && resume == null && target.equals(base)
+                ? RipgrepSearch.candidates(target, ripgrepExecutable, request.terms, request.caseSensitive) : null;
         Stats stats = new Stats(base);
         Traversal traversal = new Traversal(base, target, stats);
         JsonArray results = new JsonArray();
@@ -91,8 +156,8 @@ final class TextContentSearch {
                 if (!relative.equals(resume.file)) continue;
                 foundResume = true;
             }
-            if (stats.scannedFiles >= fileBudget || stats.scannedBytes >= byteBudget) {
-                paused = stats.scannedFiles >= fileBudget ? "file_budget" : "byte_budget";
+            if (stats.scannedBytes >= byteBudget) {
+                paused = "byte_budget";
                 break;
             }
             try {
@@ -103,16 +168,13 @@ final class TextContentSearch {
                 if (before.size() > SafeYamlSource.MAX_BYTES) { stats.skip(file, "too_large"); position = Cursor.end(fingerprint, relative, before); continue; }
                 if (!Files.isReadable(file)) { stats.skip(file, "access_denied"); position = Cursor.end(fingerprint, relative, before); continue; }
                 if (offset == before.size() && resume != null && relative.equals(resume.file)) continue;
+                stats.scannedFiles++;
+                if (prefilter != null && !prefilter.contains(file)
+                        && before.lastModifiedTime().toMillis() < prefilterStart
+                        && before.creationTime().toMillis() < prefilterStart) continue;
                 List<JsonObject> fileResults = new ArrayList<>();
                 SafeYamlSource.Loaded safe = null;
-                stats.scannedFiles++;
-                if (request.byFile && request.match(file.getFileName().toString()) >= 0) {
-                    JsonObject hit = new JsonObject();
-                    hit.addProperty("file", relative);
-                    hit.addProperty("match_type", "file_name");
-                    fileResults.add(hit);
-                    position = Cursor.end(fingerprint, relative, before);
-                } else try (LineReader reader = new LineReader(file, offset, line)) {
+                try (LineReader reader = new LineReader(file, offset, line)) {
                     Line current;
                     while ((current = readNext(reader, stats)) != null) {
                         position = new Cursor(fingerprint, relative, reader.offset, reader.line, before.size(), before.lastModifiedTime().toString());
@@ -174,6 +236,7 @@ final class TextContentSearch {
         out.addProperty("result_mode", request.byFile ? "files" : "lines");
         out.add("results", results);
         out.addProperty("scanned_files", stats.scannedFiles);
+        out.addProperty("search_backend", prefilter == null ? "java" : "ripgrep_prefilter");
         out.addProperty("scanned_bytes", stats.scannedBytes);
         out.addProperty("candidate_files", stats.candidateFiles);
         out.addProperty("parsed_files", stats.safety.parsed);
@@ -187,6 +250,10 @@ final class TextContentSearch {
         out.addProperty("complete", paused == null && stats.skippedCount == 0);
         out.addProperty("truncated", paused != null);
         out.addProperty("pause_reason", paused == null ? "exhausted" : paused);
+        if ("result_limit".equals(paused)) {
+            out.addProperty("resume_hint", "The match limit was reached. Review these results first; "
+                    + "use next_cursor as cursor with the same scope and matching options if more results are needed.");
+        }
         out.addProperty("skipped_files", stats.skippedCount);
         out.add("skipped_counts", stats.counts);
         out.add("skipped", stats.skipped);
@@ -227,19 +294,22 @@ final class TextContentSearch {
     }
 
     static final class Request {
+        private static final int MAX_KEYWORDS = 10;
+
         final List<String> terms;
         final List<Pattern> patterns;
         final boolean regex;
         final boolean caseSensitive;
         final boolean all;
         final boolean byFile;
+        final boolean pathOnly;
         final int limit;
         final String cursor;
 
-        private Request(List<String> terms, boolean regex, boolean caseSensitive, boolean all, boolean byFile,
+        private Request(List<String> terms, boolean regex, boolean caseSensitive, boolean all, boolean byFile, boolean pathOnly,
                         int limit, String cursor) throws SearchFailure {
             this.terms = terms; this.regex = regex; this.caseSensitive = caseSensitive; this.all = all;
-            this.byFile = byFile; this.limit = limit; this.cursor = cursor;
+            this.byFile = byFile; this.pathOnly = pathOnly; this.limit = limit; this.cursor = cursor;
             patterns = new ArrayList<>();
             try {
                 for (String term : terms) patterns.add(Pattern.compile(regex ? term : Pattern.quote(term), caseSensitive ? 0 : Pattern.CASE_INSENSITIVE));
@@ -247,47 +317,93 @@ final class TextContentSearch {
         }
 
         static Request parse(JsonObject args) throws SearchFailure {
-            Set<String> terms = new LinkedHashSet<>();
-            if (args.has("keyword")) add(terms, args.get("keyword"));
-            if (args.has("keywords")) {
-                if (!args.get("keywords").isJsonArray() || args.getAsJsonArray("keywords").size() > 10) throw new IllegalArgumentException("Invalid keywords");
-                for (JsonElement term : args.getAsJsonArray("keywords")) add(terms, term);
-            }
-            if (terms.isEmpty() || terms.size() > 10) throw new IllegalArgumentException("Supply 1-10 terms");
-            String mode = string(args, "match_mode", "any");
-            if (!"any".equals(mode) && !"all".equals(mode)) throw new IllegalArgumentException("Invalid mode");
-            String resultMode = string(args, "result_mode", "lines");
-            if (!"lines".equals(resultMode) && !"files".equals(resultMode)) throw new IllegalArgumentException("Invalid result mode");
-            int limit = 30;
-            if (args.has("limit")) {
-                JsonElement value = args.get("limit");
-                if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) throw new IllegalArgumentException("Invalid limit");
-                try { limit = value.getAsBigDecimal().intValueExact(); }
-                catch (ArithmeticException error) { throw new IllegalArgumentException("Invalid limit"); }
-            }
-            if (limit < 1 || limit > 100) throw new IllegalArgumentException("Invalid limit");
-            return new Request(new ArrayList<>(terms), bool(args, "regex"), bool(args, "case_sensitive"), "all".equals(mode),
-                    "files".equals(resultMode), limit, string(args, "cursor", ""));
+            return parse(args, false);
         }
 
-        private static void add(Set<String> terms, JsonElement value) {
-            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) throw new IllegalArgumentException("Invalid term");
+        static Request parseListing(JsonObject args) throws SearchFailure {
+            return parse(args, true);
+        }
+
+        private static Request parse(JsonObject args, boolean pathOnly) throws SearchFailure {
+            Set<String> terms = new LinkedHashSet<>();
+            if (args.has("keyword")) add(terms, args.get("keyword"), "keyword");
+            if (args.has("keywords")) {
+                if (!args.get("keywords").isJsonArray()) {
+                    throw new ToolArgumentException("keywords", Lang.text("keywords 必须是字符串数组。", "keywords must be an array of strings."));
+                }
+                JsonArray keywords = args.getAsJsonArray("keywords");
+                if (keywords.size() > MAX_KEYWORDS) {
+                    throw tooManyKeywords(Lang.text("keywords 数组", "The keywords array"), keywords.size());
+                }
+                for (int i = 0; i < keywords.size(); i++) {
+                    add(terms, keywords.get(i), "keywords[" + i + "]");
+                }
+            }
+            if (!pathOnly && terms.isEmpty()) throw new ToolArgumentException("keywords", Lang.text("请通过 keyword 或 keywords 提供至少 1 个搜索词。", "Supply at least one term in keyword or keywords."));
+            if (terms.size() > MAX_KEYWORDS) throw tooManyKeywords(Lang.text("keyword 和 keywords 合并去重后", "The combined, deduplicated keyword list"), terms.size());
+            String mode = string(args, "match_mode", "any");
+            if (!"any".equals(mode) && !"all".equals(mode)) {
+                throw new ToolArgumentException("match_mode", Lang.text("match_mode 必须是 any 或 all。", "match_mode must be any or all."));
+            }
+            String resultMode = string(args, "result_mode", "lines");
+            if (!"lines".equals(resultMode) && !"files".equals(resultMode)) {
+                throw new ToolArgumentException("result_mode", Lang.text("result_mode 必须是 lines 或 files。", "result_mode must be lines or files."));
+            }
+            int limit = integer(args, "limit", DEFAULT_RESULT_LIMIT);
+            if (limit < 1 || limit > MAX_RESULT_LIMIT) {
+                throw new ToolArgumentException("limit", Lang.text("limit 必须在 1 到 ", "limit must be between 1 and ") + MAX_RESULT_LIMIT + Lang.text(" 之间。", "."));
+            }
+            return new Request(new ArrayList<>(terms), bool(args, "regex"), bool(args, "case_sensitive"), "all".equals(mode),
+                    "files".equals(resultMode), pathOnly, limit, string(args, "cursor", ""));
+        }
+
+        private static ToolArgumentException tooManyKeywords(String subject, int count) {
+            return new ToolArgumentException("keywords", subject + Lang.text("最多允许 ", " allows at most ") + MAX_KEYWORDS + Lang.text(" 项，实际收到 ", " terms. Received ") + count
+                    + Lang.text(" 项。请减少搜索词后重新调用。", ". Retry with fewer terms."), count, MAX_KEYWORDS);
+        }
+
+        private static void add(Set<String> terms, JsonElement value, String argument) {
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                throw new ToolArgumentException(argument, argument + Lang.text(" 必须是字符串。", " must be a string."));
+            }
             String text = value.getAsString();
-            if (text.trim().isEmpty() || text.length() > 1000 || text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) throw new IllegalArgumentException("Invalid term");
+            if (text.trim().isEmpty()) throw new ToolArgumentException(argument, argument + Lang.text(" 不能为空。", " cannot be empty."));
+            if (text.length() > 1000) throw new ToolArgumentException(argument, argument + Lang.text(" 最多允许 1000 个字符。", " cannot exceed 1000 characters."));
+            if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
+                throw new ToolArgumentException(argument, argument + Lang.text(" 不能包含换行。", " cannot contain line breaks."));
+            }
             terms.add(text);
+        }
+
+        static int integer(JsonObject args, String key, int fallback) {
+            if (!args.has(key)) return fallback;
+            JsonElement value = args.get(key);
+            String message = key + Lang.text(" 必须是整数。", " must be an integer.");
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+                throw new ToolArgumentException(key, message);
+            }
+            try {
+                return value.getAsBigDecimal().intValueExact();
+            } catch (ArithmeticException | NumberFormatException error) {
+                throw new ToolArgumentException(key, message);
+            }
         }
 
         private static boolean bool(JsonObject args, String key) {
             if (!args.has(key)) return false;
             JsonElement value = args.get(key);
-            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) throw new IllegalArgumentException("Invalid boolean");
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
+                throw new ToolArgumentException(key, key + Lang.text(" 必须是布尔值 true 或 false。", " must be true or false."));
+            }
             return value.getAsBoolean();
         }
 
         static String string(JsonObject args, String key, String fallback) {
             if (!args.has(key)) return fallback;
             JsonElement value = args.get(key);
-            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) throw new IllegalArgumentException("Invalid string");
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                throw new ToolArgumentException(key, key + Lang.text(" 必须是字符串。", " must be a string."));
+            }
             return value.getAsString();
         }
 
@@ -305,6 +421,7 @@ final class TextContentSearch {
             JsonObject options = new JsonObject();
             options.addProperty("root", root.toString()); options.addProperty("scope", scope.toString());
             options.addProperty("regex", regex); options.addProperty("case_sensitive", caseSensitive); options.addProperty("all", all);
+            if (pathOnly) options.addProperty("action", "list_files");
             if (byFile) options.addProperty("result_mode", "files");
             JsonArray query = new JsonArray(); for (String term : terms) query.add(term); options.add("terms", query);
             try { return Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(options.toString().getBytes(StandardCharsets.UTF_8))); }

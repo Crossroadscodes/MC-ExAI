@@ -1,33 +1,69 @@
 # ExAI - Minecraft 智能助手插件
 
-[![Version](https://img.shields.io/badge/version-1.0.8-blue)](https://github.com/Crossroadscodes/MC-ExAI/releases/tag/v1.0.8)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Version](https://img.shields.io/badge/version-2.0.1-blue)](pom.xml)
+[![License](https://img.shields.io/badge/license-MIT-green)](#license)
 
 **Languages / 语言**: [简体中文](README.md) · [English](README_EN.md)
 
 ExAI 是一款基于大语言模型的 Minecraft 服务器智能助手插件，通过玩家和管理员共同构建的服务器专有数据库，为服务器玩家提供智能问题功能。
 
-v1.0.8 更新
-- 增加混合检索
-- 优化文档增强逻辑
-- 优化 RAG 评估数据集标记
+v2.0.1 更新
+- 玩家问答采用 Agentic RAG，结合混合检索和只读配置查询。
+- Web 管理端支持文件白名单分页和玩家问答测试，可查看工具参数错误及修正建议。
+
 ---
+
+## 系统架构
+
+图中央展示 Agentic RAG 如何根据检索证据和模型答复，在知识库回答与只读 Agent 补查之间进行路由。
+
+[![ExAI 系统架构与 Agentic RAG 路由](docs/architecture-zh.svg)](docs/architecture-zh.svg)
+
+[查看中文大图](docs/architecture-zh.svg) · [English diagram](docs/architecture-en.svg)
 
 ## 功能特性
 
 ### 1. 玩家问题智能回复
 - 监听玩家聊天消息，检测问句关键词，异步调用 AI 生成回答，广播到公屏，冷却时间可配置，配备防刷屏系统。
 - 玩家也可通过箱子界面对ai进行提问，实现24小时自动解决玩家疑问。
-### 2. 知识库检索系统（RAG）
-- OP 基于服务器特定知识构建向量知识库，为 AI 提供缺少的服务器相关知识。
-- 玩家也提交问题与答案共建知识库，管理员采纳后发放奖励，可配置采纳后获取的奖励。
+
+### 2. Agentic RAG 智能问答
+
+- **混合检索**结合向量检索与 BM25，既能理解不同问法，也能匹配道具名、任务名等关键词。
+- **问答路由**优先使用知识库证据。模型明确判定证据不足或在生成时拒答，且管理员已设置文件白名单时，才会调用只读 Agent。
+- **只读 Agent** 可以在白名单内查找 YAML 文件、搜索关键词并按行读取配置，无法修改文件。
+- 玩家可提交问答，管理员审核通过后纳入知识库，并可按配置发放奖励。
+
 ### 3. 知识自动采集系统
 - 监听公屏「玩家提问 → 他人回答 →（提问者感谢）」的对话流，自动沉淀为知识
 - 由 AI 结合上下文做二元初审（不打分），过滤搞笑/不正经/无意义回复
 - 通过初审的问答带标识进入待审核队列，交 OP 复核
 
-### 4. Web端CLI
-- 通过Agent高效地查看配置和修改服务器配置
+### 4. Web AI 终端
+
+管理终端可以查看 YAML 配置并生成修改预览，待管理员确认后写入。玩家问答测试终端使用玩家侧的只读 Agent 和独立的文件白名单。
+
+#### 为 Web AI 添加 Skill
+
+1. 在插件数据目录中创建 `plugins/ExAI/skills/config-audit/SKILL.md`，保存为 UTF-8。
+2. 写入以下示例，或根据你自己的运维流程调整正文。
+
+   ```markdown
+   ---
+   name: config-audit
+   description: 排查 Minecraft 插件配置、定位设置项或核对配置当前值时使用。
+   ---
+   # 排查插件配置
+
+   1. 确认插件目录、YAML 文件和配置键。
+   2. 读取当前值，向管理员报告文件和配置键。
+   3. 如果管理员要求改值，先生成修改预览，等待确认。
+   ```
+
+3. 执行 `/exai reload`，然后在 Web AI 中提出相关问题，例如「帮我核对 ExAI 当前的语言设置」。模型会根据 `description` 选择 Skill，再调用 `read_skill` 读取正文。
+
+`name` 必须与目录名一致，可使用小写英文字母、数字和单个连字符，最多 64 字符，首尾须为字母或数字。`description` 最多 1024 字符，文件最大 64 KiB。移除或更新文件后再次重载即可。服务器日志会报告加载失败的文件。Skill 正文可能随模型请求和 Web AI 会话保存，请勿在其中填写密钥。首版支持 `SKILL.md` 正文，配置写入继续使用现有预览和确认流程。
+
 ---
 
 ## 安装
@@ -46,16 +82,32 @@ v1.0.8 更新
    - 选择 `storage.type`：`yml`（默认，无需数据库）或 `mysql`
    - 若选 `mysql`，填写 `storage-data` 下的 MySQL 连接信息
    - 大模型 API Key（阿里云 DashScope）
-4. （可选）编辑 `knowledge.yml` 添加游戏知识库内容
+4. YAML 模式可编辑 `plugins/ExAI/knowledge/knowledge.yml` 添加服务器知识
 5. 执行 `/exai reload` 重载配置
 
 ---
 
 ## 配置说明
 
-完整配置示例：
+### 切换语言与升级
+
+在 `plugins/ExAI/config.yml` 中设置 `language: zh_CN` 使用简体中文，或设置 `language: en_US` 使用英文。执行 `/exai reload` 并刷新 Web 管理页。这是全服设置，已有知识条目和自定义文案会保留原文。
+
+要自定义消息，请编辑 `plugins/ExAI/lang/zh_CN.yml` 或 `en_US.yml`，保留 `{0}` 等占位符。升级后缺少的新词条优先使用插件内置的同语言文案，再回退到内置简体中文。无需删除自定义文件。
+
+将公聊触发词、回复后缀、菜单标题和奖励货币名称设为 `"@lang"`（保留引号），即可跟随当前语言。插件也能识别旧版默认值。自定义内容优先，设为 `llm.chatResponseSuffix: ""` 可关闭后缀。自定义触发词用英文逗号分隔，例如 `"怎么,如何,?,how,what"`。英文按完整单词匹配，忽略大小写。
+
+### 可选的 Web 管理服务
+
+在控制台执行 `/exai webpasswd <用户名> <密码>` 设置管理员凭据。密码至少 12 个字符，不含空格。将 `webui.enabled` 设为 `true` 并重载，在服务器本机访问 `https://127.0.0.1:8080`。缺少 `plugins/ExAI/webui.p12` 时插件会生成自签名证书，浏览器会提示证书不受信任。若使用自己的 PKCS#12 证书，请设置 `webui.tls.keyStore` 和 `webui.tls.password`，并通过证书覆盖的地址访问。
+
+### 配置示例
+
+将所需字段合并到现有配置。全部选项见[内置配置文件](src/main/resources/config.yml)。
 
 ```yaml
+language: zh_CN
+
 # ==================== 存储模式 ====================
 # mysql: 使用 MySQL；yml: 使用本地 YAML 文件
 storage:
@@ -69,7 +121,8 @@ storage-data:
   password: "your-password"
 
 # ==================== Web 管理服务（仅本机访问） ====================
-# 启用后在服务器本机浏览器访问 http://127.0.0.1:<port>。
+# 启用后在服务器本机浏览器访问 https://127.0.0.1:<port>。
+# 默认加载 plugins/ExAI/webui.p12，文件不存在时自动生成自签名证书。
 webui:
   enabled: false
   port: 8080
@@ -82,10 +135,10 @@ llm:
   # AI 回答温度 (0~1)：越低越严谨、越不容易产生幻觉，事实问答建议 0.2~0.3
   temperature: 0.3
   # 公屏聊天触发关键词
-  chatKeywords: "吗,呢,么,嘛,咋,啥,谁,哪,哪里,哪儿,哪个,多少,多久,为何,为啥,为什么,如何,怎么,怎么办,怎么做,怎么用,怎么样,怎么回事,怎么搞,是不是,是否,能不能,可不可以,？,?"
+  chatKeywords: "@lang"
   chatResponseCD: 60          # 冷却时间（秒）
   chatResponseEnabled: true   # 是否启用公屏聊天回复
-  chatResponseSuffix: "(可以通过ESC菜单直接与我对话哦~)"
+  chatResponseSuffix: "@lang"
 
 # ==================== Embedding / 向量配置 ====================
 # apiKey 留空时复用 llm.apiKey。
@@ -102,7 +155,7 @@ assistant:
 
 # ==================== GUI配置 ====================
 gui:
-  title: "ExAI 对话助手"
+  title: "@lang"
   charNumPerLine: 30         # 每行字符数
 
 # ==================== 知识库配置 ====================
@@ -127,7 +180,7 @@ knowledge:
       vault:
         enabled: true
         amount: 100
-        currencyName: "微光币"
+        currencyName: "@lang"
       items:
         - material: DIAMOND
           amount: 1
@@ -137,28 +190,26 @@ knowledge:
 
 ### 文件布局
 
-知识库始终以 YAML 格式存储为 `knowledge.yml`。AI 日志/待审核数据则取决于 `storage.type`：
+知识库、对话日志和待审核数据的存储位置取决于 `storage.type`。
 
 **`storage.type: yml`（默认，无需 MySQL）**
 ```
 plugins/ExAI/
 ├── config.yml                      # 主配置
-├── knowledge.yml                   # 知识库内容
+├── lang/                           # 自定义语言文件
+├── knowledge/knowledge.yml         # 知识库内容
 └── data/
     ├── ai_log.yml                  # AI 对话日志
     ├── pending_knowledge.yml       # 待审核知识
-    └── pending_count.yml           # 玩家待审核计数
+    ├── pending_count.yml           # 玩家待审核计数
+    └── pending_rewards.yml         # 待发放奖励
 ```
 
 **`storage.type: mysql`**
-```
-plugins/ExAI/
-├── config.yml
-└── knowledge.yml                   # 仍走本地 YAML
-# AI 日志、待审核知识、计数 → MySQL 三张表
-```
 
-> 升级提示：旧版本如使用 `gamehelp.txt`，插件首次启动会自动迁移到 `knowledge.yml`。
+插件通过 `exai_knowledge` 表读写知识库，对话日志与待审核数据也存入 MySQL。配置与语言文件仍保存在本地。
+
+> 升级时，如果目标文件不存在，插件会将旧版数据目录根部的 `knowledge.yml` 迁移到 `knowledge/` 子目录。
 
 ---
 
@@ -168,8 +219,10 @@ plugins/ExAI/
 |------|------|------|
 | `/exai help` | 所有人 | 显示帮助信息 |
 | `/exai opengui` | 所有人 | 打开 ExAI 主菜单 |
-| `/exai reload` | OP | 重载插件配置 |
-| `/exai question <玩家> <问题>` | OP | 向指定玩家发送问题（测试用） |
+| `/exai reload` | `exai.op` | 重载插件配置 |
+| `/exai question <玩家> <问题>` | `exai.op` | 为在线玩家测试提问，答案返回给命令执行者 |
+| `/exai webpasswd <用户名> <密码>` | 控制台或 OP | 设置 Web 管理员凭据 |
+| `/exai import <文件名>` | `exai.op` | 从 `plugins/ExAI/import/` 导入文档并提交审核 |
 | `/exai rag ids` | `exai.op` | 立即补齐缺失的知识语义 ID |
 | `/exai rag idregen <ID>` | `exai.op` | 重新生成指定知识 ID 并更新测试集引用 |
 | `/exai rag dataset` | `exai.op` | 打开独立的RAG测试数据集管理与标注界面 |
@@ -182,16 +235,18 @@ plugins/ExAI/
 
 ---
 
+OP 始终有管理权限。委派管理权限的节点默认为 `exai.op`，可通过 `knowledge.knowledgeReview.opPermission` 修改。
+
 ## 常见问题
 
 ### Q: 公屏聊天没有反应？
 检查配置：
 1. `llm.chatResponseEnabled` 是否为 `true`
-2. 冷却时间 `llm.chatResponseCD` 是否大于 0
+2. `llm.chatResponseCD` 指定的冷却时间是否已结束
 3. 消息是否包含 `llm.chatKeywords` 中的关键词
 
 ### Q: AI 回答为空或质量差？
-1. 检查 `knowledge.yml` 知识库内容是否丰富
+1. 检查当前存储模式下的知识库是否有相关内容
 2. 调整 `knowledge.minSimilarity` 阈值（降低可匹配更多文档）
 
 ### Q: 知识审核没有奖励？

@@ -48,6 +48,16 @@
   .fl-row { display:flex; gap:10px; padding:7px 8px; border-radius:6px; cursor:pointer; align-items:center; font-size:13px; }
   .fl-row:hover { background:#0f1115; }
   .fl-size { margin-left:auto; color:var(--muted); font-size:12px; }
+  .agent-files-form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0; }
+  .agent-files-form input { flex:1; min-width:180px; }
+  .agent-file-path { flex:1; overflow-wrap:anywhere; }
+  .agent-pager { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  .agent-pager select { width:auto; }
+  .player-test-log { min-height:100px; max-height:320px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .player-test-log .trace { color:var(--muted); margin:4px 0; }
+  .player-test-log .answer { margin:10px 0 16px; }
+  .player-test-log details { padding-left:10px; }
+  .player-test-log details pre { white-space:pre-wrap; margin:4px 0 10px; }
   #fileContent { min-height:360px; font-family:Consolas,Menlo,monospace; }
   .kb-entry { border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:10px; }
   .kb-entry .kb-q { margin-bottom:8px; }
@@ -125,11 +135,11 @@
 <body>
 <div id="loginPage" class="login-page">
   <form class="card login-card" id="loginForm">
-    <h1>ExAI Admin</h1>
-    <p>Sign in to manage this server.</p>
-    <input id="loginUsername" type="text" autocomplete="username" placeholder="Username" required>
-    <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Password" required>
-    <button class="btn" type="submit" style="width:100%">Sign in</button>
+    <h1 id="loginTitle">ExAI</h1>
+    <p id="loginDescription"></p>
+    <input id="loginUsername" type="text" autocomplete="username" required>
+    <input id="loginPassword" type="password" autocomplete="current-password" required>
+    <button id="loginSubmit" class="btn" type="submit" style="width:100%"></button>
     <div id="loginError" class="login-error"></div>
   </form>
 </div>
@@ -143,7 +153,7 @@
     <button class="tab" id="tabRag" onclick="switchView('rag')"></button>
     <button class="tab" id="tabFiles" onclick="switchView('files')"></button>
     <button class="tab" id="tabCli" onclick="switchView('cli')"></button>
-    <button class="tab" type="button" onclick="logout()">Sign out</button>
+    <button id="logoutBtn" class="tab" type="button" onclick="logout()"></button>
   </nav>
 </header>
 
@@ -219,6 +229,26 @@
   </div>
 
   <div id="viewFiles" style="display:none">
+    <div class="card" id="agentFiles">
+      <h2 id="agentFilesTitle"></h2>
+      <p class="sub" id="agentFilesHint"></p>
+      <form class="agent-files-form" onsubmit="return addAgentFile(event)">
+        <input id="agentFilePath" type="text" required maxlength="512" autocomplete="off" spellcheck="false">
+        <button class="btn" id="agentFileAdd" type="submit"></button>
+      </form>
+      <div id="agentFilesList"></div>
+      <div class="toast" id="agentFilesToast" role="status"></div>
+    </div>
+    <div class="card" id="playerTest">
+      <h2 id="playerTestTitle"></h2>
+      <p class="sub" id="playerTestHint"></p>
+      <div class="player-test-log" id="playerTestLog" role="log" aria-live="polite"></div>
+      <form class="agent-files-form" onsubmit="return submitPlayerTest(event)">
+        <input id="playerTestQuestion" type="text" maxlength="1000" required autocomplete="off">
+        <button class="btn" id="playerTestSend" type="submit"></button>
+      </form>
+      <div class="toast" id="playerTestStatus" role="status"></div>
+    </div>
     <div class="card">
       <div class="fb-bar">
         <button class="btn ghost" id="filesUpBtn" onclick="upDir()"></button>
@@ -241,15 +271,15 @@
   <div id="viewCli" style="display:none">
       <div class="cli-layout">
         <aside class="cli-sidebar">
-          <div class="cli-sidebar-head"><span>会话</span><button class="btn cli-new-session" type="button" onclick="cliNewSession()">+ 新建</button></div>
+          <div class="cli-sidebar-head"><span id="cliSessionsLabel"></span><button id="cliNewBtn" class="btn cli-new-session" type="button" onclick="cliNewSession()"></button></div>
           <div id="cliSessions" class="cli-sessions"></div>
         </aside>
         <div class="cli-shell">
             <div class="cli-out-wrap">
               <div id="cliOut" class="cli-out" onscroll="cliHandleOutputScroll()"></div>
-              <button id="cliScrollBottom" class="cli-scroll-bottom" type="button" onclick="cliScrollToBottom()" hidden>↓ 回到底部</button>
+              <button id="cliScrollBottom" class="cli-scroll-bottom" type="button" onclick="cliScrollToBottom()" hidden></button>
             </div>
-            <button id="cliContinue" class="btn cli-continue" type="button" onclick="cliRun('/continue')" hidden>继续任务</button>
+            <button id="cliContinue" class="btn cli-continue" type="button" onclick="cliRun('/continue')" hidden></button>
             <div id="cliCommandHints" class="cli-command-hints" hidden></div>
             <div class="cli-input-wrap">
               <span id="cliPrompt" class="cli-prompt">plugins/&gt;</span>
@@ -270,6 +300,33 @@
 <script>
 // ====== 静态 UI 文案（双语） ======
 const UI = {
+  loginDescription: { zh_CN:'登录以管理此服务器。', en_US:'Sign in to manage this server.' },
+  loginUsername: { zh_CN:'用户名', en_US:'Username' },
+  loginPassword: { zh_CN:'密码', en_US:'Password' },
+  loginSubmit: { zh_CN:'登录', en_US:'Sign in' },
+  logout: { zh_CN:'退出登录', en_US:'Sign out' },
+  expired: { zh_CN:'会话已过期，请重新登录。', en_US:'Your session has expired. Please sign in again.' },
+  invalidLogin: { zh_CN:'用户名或密码错误。', en_US:'Invalid username or password.' },
+  loginFailed: { zh_CN:'无法登录：', en_US:'Unable to sign in: ' },
+  unreachable: { zh_CN:'无法连接服务器。', en_US:'Unable to reach the server.' },
+  cliSessions: { zh_CN:'会话', en_US:'Sessions' },
+  cliNew: { zh_CN:'+ 新建', en_US:'+ New' },
+  cliJump: { zh_CN:'↓ 回到底部', en_US:'↓ Jump to latest' },
+  cliContinue: { zh_CN:'继续任务', en_US:'Continue task' },
+  cliRounds: { zh_CN:'本次模型调用 {n} 轮，累计 {total} 轮', en_US:'Model rounds this run: {n} · Total: {total}' },
+  cliDisconnected: { zh_CN:'连接在任务结束前断开', en_US:'Connection closed before the task finished' },
+  cliInterrupted: { zh_CN:'请求中断：{error}。请等待当前执行结束后刷新，或使用继续按钮恢复已保存进度。', en_US:'Request interrupted ({error}). Refresh after the current run finishes or select Continue task to resume.' },
+  cliNoStream: { zh_CN:'流式输出不可用，改用普通响应…', en_US:'Streaming unavailable. Waiting for a complete response…' },
+  cliFailed: { zh_CN:'请求失败：', en_US:'Request failed: ' },
+  cliStreamFailed: { zh_CN:'流式请求失败', en_US:'Streaming request failed' },
+  cliConfirmAll: { zh_CN:'全部确认', en_US:'Confirm all' },
+  cliConfirmFailed: { zh_CN:'全部确认失败：', en_US:'Unable to confirm all changes: ' },
+  ragDisabled: { zh_CN:'已禁用', en_US:'Disabled' },
+  ragDisable: { zh_CN:'禁用', en_US:'Disable' },
+  ragEnable: { zh_CN:'启用', en_US:'Enable' },
+  ragShouldAnswer: { zh_CN:'回答', en_US:'Answer' },
+  ragShouldRefuse: { zh_CN:'拒答', en_US:'Refuse' },
+  ragSummary: { zh_CN:'已保存 {saved} 条，失败 {failed} 条', en_US:'Saved {saved}, failed {failed}' },
   pageTitle:   { zh_CN:'ExAI 管理面板',         en_US:'ExAI Admin' },
   headerSub:   { zh_CN:'仅本机',                en_US:'localhost' },
   tabConfig:   { zh_CN:'配置',                  en_US:'Config' },
@@ -312,6 +369,24 @@ const UI = {
   fileSave:    { zh_CN:'保存',                  en_US:'Save' },
   fileSaved:   { zh_CN:'已保存',                en_US:'Saved' },
   fileEmpty:   { zh_CN:'（空目录）',            en_US:'(empty)' },
+  agentFiles: { zh_CN:'Agent 文件白名单', en_US:'Agent file allowlist' },
+  agentFilesHint: { zh_CN:'只添加适合向玩家公开的 YAML。可单选文件或批量勾选文件夹，config.yml 和 config.yaml 不可加入。',
+                    en_US:'Add only YAML suitable for players. Select files individually or by folder. config.yml and config.yaml are excluded.' },
+  agentFilePath: { zh_CN:'例如 Example/settings.yml', en_US:'For example, Example/settings.yml' },
+  agentFileAdd: { zh_CN:'加入白名单', en_US:'Add file' },
+  agentFileRemove: { zh_CN:'移出白名单', en_US:'Remove' },
+  agentFilesEmpty: { zh_CN:'白名单为空', en_US:'The allowlist is empty' },
+  agentFilesUnavailable: { zh_CN:'未能读取白名单，请刷新或检查服务端插件版本。', en_US:'Allowlist unavailable. Refresh or check the server plugin version.' },
+  agentFileAllowed: { zh_CN:'允许 Agent 查看', en_US:'Allow Agent to read' },
+  agentFolderAllowed: { zh_CN:'允许查看此目录的 YAML', en_US:'Allow YAML in this folder' },
+  agentFileIneligible: { zh_CN:'不可加入白名单', en_US:'Unavailable for allowlisting' },
+  playerTestTitle: { zh_CN:'玩家问答测试终端', en_US:'Player question test terminal' },
+  playerTestHint: { zh_CN:'按玩家私聊流程测试，查看检索判断、Agent 工具调用和最终回复。',
+                    en_US:'Test the player chat flow and inspect retrieval decisions, Agent tool calls and the final reply.' },
+  playerTestQuestion: { zh_CN:'输入玩家会问的问题', en_US:'Enter a player question' },
+  playerTestSend: { zh_CN:'发送', en_US:'Send' },
+  playerTestWaiting: { zh_CN:'等待回复…', en_US:'Waiting for a reply…' },
+  playerTestFailed: { zh_CN:'测试未收到完整回复', en_US:'The test did not receive a complete reply' },
   backupNote:  { zh_CN:'保存前会自动生成 .bak 备份。注意：改动后目标插件需自行 reload 或重启服务器才会生效。',
                  en_US:'A .bak backup is created before saving. Note: the target plugin must reload (or the server restart) for changes to take effect.' },
   // 知识库
@@ -359,7 +434,7 @@ const UI = {
   pdGenFail:   { zh_CN:'生成失败：',            en_US:'Generate failed: ' }
 };
 
-let LANG = 'zh_CN';
+let LANG = /^en(?:-|$)/i.test(document.documentElement.lang) ? 'en_US' : 'zh_CN';
 const i18nEls = [];   // [{el, obj}] 需随语言切换的 schema 标签/标题
 
 function t(obj) { return (obj && (obj[LANG] || obj.zh_CN)) || ''; }
@@ -367,14 +442,14 @@ function t(obj) { return (obj && (obj[LANG] || obj.zh_CN)) || ''; }
 const nativeFetch = window.fetch.bind(window);
 window.fetch = async function() {
   const response = await nativeFetch.apply(null, arguments);
-  if (response.status === 401) showLogin('Your session has expired. Please sign in again.');
+  if (response.status === 401) showLogin(t(UI.expired));
   return response;
 };
 
 function showLogin(message) {
   document.getElementById('app').style.display = 'none';
   document.getElementById('loginPage').style.display = 'flex';
-  if (message) document.getElementById('loginError').textContent = message;
+  document.getElementById('loginError').textContent = message || '';
 }
 
 async function logout() {
@@ -382,6 +457,7 @@ async function logout() {
 }
 
 async function boot() {
+  applyLang(LANG);
   document.getElementById('loginForm').addEventListener('submit', async event => {
     event.preventDefault();
     const error = document.getElementById('loginError');
@@ -392,23 +468,21 @@ async function boot() {
         body: JSON.stringify({ username:document.getElementById('loginUsername').value,
           password:document.getElementById('loginPassword').value })
       });
-      if (!response.ok) { error.textContent = 'Invalid username or password.'; return; }
+      if (!response.ok) { error.textContent = t(UI.invalidLogin); return; }
       document.getElementById('loginPassword').value = '';
       document.getElementById('loginPage').style.display = 'none';
       document.getElementById('app').style.display = '';
-      applyLang('zh_CN');
       loadConfig();
-    } catch (e) { error.textContent = 'Unable to sign in: ' + e; }
+    } catch (e) { error.textContent = t(UI.loginFailed) + e; }
   });
   try {
     const response = await nativeFetch('/api/auth/session');
     if (response.ok) {
       document.getElementById('loginPage').style.display = 'none';
       document.getElementById('app').style.display = '';
-      applyLang('zh_CN');
       loadConfig();
     }
-  } catch (e) { showLogin('Unable to reach the server.'); }
+  } catch (e) { showLogin(t(UI.unreachable)); }
 }
 
 function el(tag, attrs, children) {
@@ -644,7 +718,7 @@ function cliUpdateScrollBottom() {
   const out = document.getElementById('cliOut');
   const button = document.getElementById('cliScrollBottom');
   if (!out || !button) return;
-  button.textContent = LANG === 'en_US' ? '↓ Jump to latest' : '↓ 回到底部';
+  button.textContent = t(UI.cliJump);
   button.hidden = cliAutoFollowOutput || out.scrollHeight <= out.clientHeight + 1;
 }
 
@@ -760,7 +834,7 @@ function createMarkdownRenderer() {
     }
   });
   rules.task_checkbox = (tokens, index) =>
-    '<input type="checkbox" class="task-checkbox" aria-label="Task" disabled' + (tokens[index].meta ? ' checked' : '') + '> ';
+    '<input type="checkbox" class="task-checkbox" aria-label="' + (LANG === 'en_US' ? 'Task' : '任务') + '" disabled' + (tokens[index].meta ? ' checked' : '') + '> ';
   return markdown;
 }
 
@@ -879,11 +953,11 @@ async function cliRun(cmd) {
         body: JSON.stringify({ cmd: cmd, cwd: cliCwd, aiSessionId: cliAiSessionId })
       });
       if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
-      await cliReadStream(r);
-      if (!cliStreamFinished) throw new Error('连接在任务结束前断开');
+      await readSse(r, cliHandleSse);
+      if (!cliStreamFinished) throw new Error(t(UI.cliDisconnected));
     }
   } catch (err) {
-    cliAppend('请求中断: ' + err + '。请等待当前执行结束后刷新，或使用继续按钮恢复已保存进度。\n', '#f85149');
+    cliAppend(t(UI.cliInterrupted).replace('{error}', () => String(err)) + '\n', '#f85149');
     cliFinishLiveStatus();
   } finally {
     cliRequestBusy = false;
@@ -897,7 +971,7 @@ async function cliRun(cmd) {
 
 async function cliRunFallback(cmd, err) {
   cliAppend(t(UI.cliThinking) + '\n', 'var(--muted)');
-  if (err) cliAppend('流式输出不可用，改用普通响应…\n', 'var(--muted)');
+  if (err) cliAppend(t(UI.cliNoStream) + '\n', 'var(--muted)');
   try {
     const r = await fetch('/api/cli', {
       method:'POST', headers:{ 'Content-Type':'application/json' },
@@ -909,11 +983,11 @@ async function cliRunFallback(cmd, err) {
     else if (d.output) cliAppend(d.output + '\n', '#f85149');
     else if (d.ok === false && d.error) cliAppend(d.error + '\n', '#f85149');
   } catch (e) {
-    cliAppend('请求失败: ' + e + '\n', '#f85149');
+    cliAppend(t(UI.cliFailed) + e + '\n', '#f85149');
   }
 }
 
-async function cliReadStream(response) {
+async function readSse(response, onEvent) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buf = '';
@@ -921,35 +995,35 @@ async function cliReadStream(response) {
     const chunk = await reader.read();
     if (chunk.done) break;
     buf += decoder.decode(chunk.value, { stream:true });
-    buf = cliConsumeSse(buf);
+    buf = consumeSse(buf, onEvent);
   }
   buf += decoder.decode();
-  cliConsumeSse(buf + '\n\n');
+  consumeSse(buf + '\n\n', onEvent);
 }
 
-function cliConsumeSse(buf) {
+function consumeSse(buf, onEvent) {
   buf = buf.replace(/\r\n/g, '\n');
   let idx;
   while ((idx = buf.indexOf('\n\n')) >= 0) {
     const frame = buf.slice(0, idx);
     buf = buf.slice(idx + 2);
-    cliHandleSse(frame);
+    const lines = frame.split('\n');
+    const event = lines.find(line => line.startsWith('event:'));
+    const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trim());
+    if (!data.length) continue;
+    let payload;
+    try { payload = JSON.parse(data.join('\n')); } catch (error) { continue; }
+    onEvent(event ? event.slice(6).trim() : 'message', payload);
   }
   return buf;
 }
 
-function cliHandleSse(frame) {
-  let event = 'message';
-  const data = [];
-  frame.split('\n').forEach(line => {
-    if (line.startsWith('event:')) event = line.slice(6).trim();
-    else if (line.startsWith('data:')) data.push(line.slice(5).trim());
-  });
-  if (!data.length) return;
-  let d;
-  try { d = JSON.parse(data.join('\n')); } catch (e) { return; }
+function cliHandleSse(event, d) {
   if (event === 'meta') {
     cliApplyMeta(d);
+  } else if (event === 'tool_error') {
+    cliCurrentMd = null;
+    cliAppend((d.message || '') + '\n', '#f0ad4e');
   } else if (event === 'status') {
     if (d.message) cliUpdateLiveStatus(d.message);
   } else if (event === 'delta') {
@@ -964,7 +1038,7 @@ function cliHandleSse(frame) {
   } else if (event === 'error') {
     cliStreamFinished = true;
     cliApplyMeta(d);
-    cliAppend((d.output || d.error || '流式请求失败') + '\n', '#f85149');
+    cliAppend((d.output || d.error || t(UI.cliStreamFailed)) + '\n', '#f85149');
     cliFinishLiveStatus();
   }
 }
@@ -973,14 +1047,21 @@ function cliApplyMeta(d) {
   if (typeof d.canContinue === 'boolean') {
     const button = document.getElementById('cliContinue');
     if (button) {
-      button.textContent = LANG === 'en_US' ? 'Continue task' : '继续任务';
+      button.textContent = t(UI.cliContinue);
       button.hidden = !d.canContinue;
       button.disabled = cliRequestBusy || cliDeleteBusy;
-      button.title = '本次模型调用 ' + (d.iterations || 0) + ' 轮，累计 ' + (d.totalIterations || 0) + ' 轮';
+      button.dataset.rounds = d.iterations || 0;
+      button.dataset.total = d.totalIterations || 0;
+      cliUpdateRounds(button);
     }
   }
   if (typeof d.cwd === 'string') { cliCwd = d.cwd; cliSetPrompt(); }
   if (d.aiSessionId) { cliAiSessionId = d.aiSessionId; localStorage.setItem('exai.cli.aiSessionId', cliAiSessionId); }
+}
+
+function cliUpdateRounds(button) {
+  if (button.dataset.rounds) button.title = t(UI.cliRounds)
+    .replace('{n}', button.dataset.rounds).replace('{total}', button.dataset.total);
 }
 
 function cliShowConfirmAll(ids) {
@@ -988,7 +1069,8 @@ function cliShowConfirmAll(ids) {
   const out = document.getElementById('cliOut');
   const btn = document.createElement('button');
   btn.className = 'btn cli-confirm-all';
-  btn.textContent = '全部确认 (' + ids.length + ')';
+  btn.dataset.count = ids.length;
+  btn.textContent = t(UI.cliConfirmAll) + ' (' + ids.length + ')';
   btn.onclick = cliConfirmAll;
   out.appendChild(btn);
   out.appendChild(document.createTextNode('\n'));
@@ -1000,7 +1082,7 @@ async function cliConfirmAll() {
   const requestedId = cliAiSessionId;
   const ids = cliPendingConfirmIds.slice();
   cliPendingConfirmIds = [];
-  cliAppend('plugins/' + cliCwd + '> 全部确认\n', 'var(--accent)');
+  cliAppend('plugins/' + cliCwd + '> ' + t(UI.cliConfirmAll) + '\n', 'var(--accent)');
   try {
     const r = await fetch('/api/cli/confirm-all', {
       method:'POST', headers:{ 'Content-Type':'application/json' },
@@ -1012,7 +1094,7 @@ async function cliConfirmAll() {
     else if (d.error) cliAppend(d.error + '\n', '#f85149');
   } catch (e) {
     if (requestedId !== cliAiSessionId) return;
-    cliAppend('全部确认失败: ' + e + '\n', '#f85149');
+    cliAppend(t(UI.cliConfirmFailed) + e + '\n', '#f85149');
   }
 }
 
@@ -1137,11 +1219,30 @@ function renderConfig(data) {
 }
 
 function applyLang(lang) {
-  LANG = lang;
-  document.documentElement.lang = (lang === 'en_US') ? 'en' : 'zh-CN';
+  LANG = lang === 'en_US' ? 'en_US' : 'zh_CN';
+  document.documentElement.lang = (LANG === 'en_US') ? 'en' : 'zh-CN';
   document.title = t(UI.pageTitle);
   i18nEls.forEach(({ el, obj }) => { el.textContent = t(obj); });
+  document.querySelectorAll('[data-ui]').forEach(node => {
+    node.textContent = (node.dataset.prefix || '') + t(UI[node.dataset.ui]);
+  });
+  document.querySelectorAll('[data-ui-placeholder]').forEach(node => {
+    node.placeholder = t(UI[node.dataset.uiPlaceholder]);
+  });
   const set = (id, obj) => { const e = document.getElementById(id); if (e) e.textContent = t(obj); };
+  set('loginTitle', UI.pageTitle); set('loginDescription', UI.loginDescription);
+  set('loginSubmit', UI.loginSubmit); set('logoutBtn', UI.logout);
+  for (const id of ['loginUsername', 'loginPassword']) {
+    const field = document.getElementById(id);
+    field.placeholder = t(UI[id]);
+    field.setAttribute('aria-label', field.placeholder);
+  }
+  set('cliSessionsLabel', UI.cliSessions); set('cliNewBtn', UI.cliNew);
+  set('cliScrollBottom', UI.cliJump); set('cliContinue', UI.cliContinue);
+  cliUpdateRounds(document.getElementById('cliContinue'));
+  document.querySelectorAll('.cli-confirm-all').forEach(b => {
+    b.textContent = t(UI.cliConfirmAll) + ' (' + b.dataset.count + ')';
+  });
   set('pageTitle', UI.pageTitle); set('headerSub', UI.headerSub);
   set('tabConfig', UI.tabConfig); set('tabKnowledge', UI.tabKnowledge); set('tabFiles', UI.tabFiles);
   set('tabRag', UI.tabRag); set('ragRefreshCases', UI.ragRefresh); set('ragNewCase', UI.ragNew);
@@ -1154,6 +1255,15 @@ function applyLang(lang) {
   const addBtn = document.getElementById('addItemBtn'); if (addBtn) addBtn.textContent = t(UI.addItem);
   set('filesUpBtn', UI.filesUp); set('filesRefreshBtn', UI.filesRefresh);
   set('fileSaveBtn', UI.fileSave); set('backupNote', UI.backupNote);
+  set('agentFilesTitle', UI.agentFiles); set('agentFilesHint', UI.agentFilesHint); set('agentFileAdd', UI.agentFileAdd);
+  const agentPathInput = document.getElementById('agentFilePath');
+  agentPathInput.placeholder = t(UI.agentFilePath);
+  agentPathInput.setAttribute('aria-label', t(UI.agentFilePath));
+  renderAgentFiles();
+  set('playerTestTitle', UI.playerTestTitle); set('playerTestHint', UI.playerTestHint); set('playerTestSend', UI.playerTestSend);
+  const playerQuestionInput = document.getElementById('playerTestQuestion');
+  playerQuestionInput.placeholder = t(UI.playerTestQuestion);
+  playerQuestionInput.setAttribute('aria-label', t(UI.playerTestQuestion));
   set('kbCatKnow', UI.kbCatKnow); set('kbCatPlugin', UI.kbCatPlugin);
   set('kbAddBtn', UI.kbAdd); set('kbRefreshBtn', UI.kbRefresh); set('kbMigrateBtn', UI.kbMigrate);
   set('pdScanBtn', UI.pdScan); set('pdSaveBtn', UI.kbSave); set('pdGenAllBtn', UI.pdGenAll);
@@ -1224,6 +1334,274 @@ async function save() {
 
 // ====== 文件管理 ======
 let curDir = '';
+let agentAllowedPaths;
+let agentFilesSaving = false;
+let fileListRequest = 0;
+
+function submitPlayerTest(event) {
+  event.preventDefault();
+  const input = document.getElementById('playerTestQuestion');
+  const send = document.getElementById('playerTestSend');
+  const question = input.value.trim();
+  if (question && !send.disabled) runPlayerTest(question, input, send);
+  return false;
+}
+
+async function runPlayerTest(question, input, send) {
+  const log = document.getElementById('playerTestLog');
+  const append = (text, className) => {
+    log.appendChild(el('div', { text, class:className }));
+    log.scrollTop = log.scrollHeight;
+  };
+  input.value = '';
+  send.disabled = true;
+  append('› ' + question, 'question');
+  showToast('playerTestStatus', t(UI.playerTestWaiting), true);
+  try {
+    const response = await fetch('/api/files/player-question-test', {
+      method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ question })
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.error || t(UI.playerTestFailed));
+    }
+    let answered = false;
+    await readSse(response, (event, data) => {
+      if (event === 'trace') { renderPlayerTestTrace(log, data); log.scrollTop = log.scrollHeight; }
+      if (event === 'answer') append(data.text, event);
+      if (event === 'answer') answered = true;
+    });
+    if (!answered) throw new Error(t(UI.playerTestFailed));
+    showToast('playerTestStatus', '', true);
+  } catch (error) {
+    showToast('playerTestStatus', error.message, false);
+  } finally {
+    send.disabled = false;
+    input.focus();
+  }
+}
+
+function renderPlayerTestTrace(log, data) {
+  const d = data.details || {};
+  const zh = LANG === 'zh_CN';
+  const labels = {
+    classification_started: ['正在判断是否为玩家问题', 'Classifying the player input'],
+    classification_finished: ['问题分类', 'Question classification'],
+    retrieval_started: ['正在检索知识库', 'Searching the knowledge base'],
+    retrieval_finished: ['知识库检索完成', 'Knowledge retrieval finished'],
+    rag_unavailable: ['知识库问答不可用', 'RAG unavailable'],
+    assessment_started: ['模型正在判断证据是否足够', 'Model is checking evidence sufficiency'],
+    assessment_finished: ['证据判断', 'Evidence assessment'],
+    rag_generation_started: ['正在生成知识库答复', 'Generating a RAG answer'],
+    rag_finished: ['知识库答复状态', 'RAG answer status'],
+    route_agent: ['知识库无法作答，转入只读 Agent', 'RAG could not answer. Starting the read-only Agent'],
+    agent_skipped: ['跳过 Agent', 'Agent skipped'],
+    agent_started: ['只读 Agent 开始查询', 'Read-only Agent query started'],
+    agent_round: ['Agent 模型轮次', 'Agent model round'],
+    agent_model_reply: ['模型原始回复（已脱敏）', 'Raw model reply (filtered)'],
+    agent_search_fallback: ['模型未搜索，系统先按问题关键词查询', 'Model skipped search. Searching by question keywords'],
+    agent_read_selection: ['请模型选择需要展开的命中位置', 'Asking the model to select a matching block'],
+    agent_block_read_fallback: ['配置块还未读完，系统继续读取', 'Reading the rest of the YAML block'],
+    tool_call: ['调用工具', 'Tool call'],
+    tool_result: ['工具结果', 'Tool result'],
+    tool_rejected: ['工具调用被拒绝', 'Tool call rejected'],
+    agent_round_limit: ['达到 Agent 模型轮次上限', 'Agent model round limit reached'],
+    agent_finished: ['Agent 查询结束', 'Agent query finished']
+  };
+  const label = labels[data.stage];
+  if (!label) return;
+  const title = label[zh ? 0 : 1];
+  if (data.stage === 'agent_model_reply') {
+    const reply = d.content === '[redacted]' ? (zh ? '检测到敏感内容，已隐藏整条回复' : 'Sensitive reply hidden')
+      : d.content || (zh ? '（空回复）' : '(empty reply)');
+    log.appendChild(el('details', { class:'trace' }, [
+      el('summary', { text:title }), el('pre', { text:reply })
+    ]));
+    return;
+  }
+  if (data.stage === 'tool_result') {
+    const result = d.result || {};
+    const hasText = typeof result.text === 'string';
+    let summary = title + ' · ' + d.tool + (d.action ? ' · ' + d.action : '');
+    if (hasText && Number.isInteger(result.start_line)) {
+      summary += ' · ' + result.file + (zh ? ' · 第 ' : ' · Lines ') + result.start_line + '–' + result.end_line + (zh ? ' 行' : '');
+    } else if (hasText) {
+      summary += zh ? ' · 无可读内容' : ' · No readable content';
+    } else {
+      const count = (result.results || result.files || []).length;
+      summary += ' · ' + (zh ? count + ' 条' : count + ' items');
+    }
+    if (Number.isInteger(result.scanned_files)) {
+      summary += zh ? ' · 已扫 ' + result.scanned_files + '/' + result.allowlisted_files + ' 个白名单文件（配置 ' + result.configured_paths + ' 条）'
+        : ' · Scanned ' + result.scanned_files + '/' + result.allowlisted_files + ' allowlisted files (' + result.configured_paths + ' configured)';
+      if (result.skipped_files) summary += zh ? ' · 跳过 ' + result.skipped_files + ' 个' : ' · Skipped ' + result.skipped_files;
+    }
+    if (Number.isInteger(result.next_line)) {
+      summary += zh ? ' · 可从第 ' + result.next_line + ' 行续读' : ' · Continue at line ' + result.next_line;
+    }
+    if (Number.isInteger(result.previous_start_line)) {
+      summary += zh ? ' · 可从第 ' + result.previous_start_line + ' 行向前补读' : ' · Read earlier lines from ' + result.previous_start_line;
+    }
+    if (result.truncated_lines) {
+      summary += zh ? ' · ' + result.truncated_lines + ' 行超长已截取' : ' · ' + result.truncated_lines + ' long lines clipped';
+    }
+    const content = [el('summary', { text:summary }), el('pre', { text:hasText ? result.text : JSON.stringify(result, null, 2) })];
+    if (result.next_unread_line) {
+      content.push(el('p', { class:'sub', text:zh ? '下一个未读行 · ' + result.next_unread_line
+        : 'Next unread line · ' + result.next_unread_line }));
+    } else if (result.context_hint) {
+      content.push(el('p', { class:'sub', text:zh ? '当前窗口未覆盖完整配置块。缺少依据时，可以搜索相关键或按提示补读。'
+        : 'This window covers part of the YAML block. Search for relevant keys or follow the read hints if more evidence is needed.' }));
+    }
+    if (result.refine_hint) {
+      content.push(el('p', { class:'sub', text:zh ? '当前结果覆盖部分范围。缺少依据时，可以缩小目录范围或换更具体的关键词。'
+        : 'Only part of the scope was covered. Narrow the directory or use more specific keywords if more evidence is needed.' }));
+    }
+    log.appendChild(el('details', { class:'trace' }, content));
+    return;
+  }
+  let detail = d.status || '';
+  if (data.stage === 'agent_finished') {
+    const reasons = zh ? {
+      NO_SEARCH:'未执行搜索', NO_MATCH:'搜索未命中', HIT_NOT_READ:'已命中，但模型没有选择读取',
+      EMPTY_READ:'未读到可用正文', EMPTY_MODEL_RESPONSE:'模型未返回内容',
+      INVALID_JSON:'模型回复无法解析为 JSON 对象', INVALID_ANSWER:'缺少有效的 answer 字段',
+      EMPTY_ANSWER:'模型返回空答案', RESPONSE_TOO_LONG:'模型回复超过 4000 字符',
+      ANSWER_TOO_LONG:'答案超过 1000 字符', UNSAFE_ANSWER:'答案触发敏感内容或链接过滤',
+      INVALID_FORMAT:'答案含换行、控制字符或颜色标记', INVALID_SOURCES:'来源列表缺失或格式错误',
+      EMPTY_SOURCES:'来源列表为空', UNREAD_SOURCE:'引用了未读文件', SOURCE_REVOKED:'已访问文件不再可用',
+      INCOMPLETE_BLOCK:'配置块未读完整', READ_BUDGET:'超过配置读取字符预算',
+      TOOL_LIMIT:'达到工具调用上限', ROUND_LIMIT:'达到模型轮次上限', TIMEOUT:'查询超时',
+      TOOL_DENIED:'工具不在允许范围内', ACTION_DENIED:'操作不在允许范围内',
+      INVALID_ARGUMENTS:'工具参数无效', INVALID_TOOL_CALL:'工具调用格式错误', SOURCE_DENIED:'文件访问被拒绝',
+      REQUEST_FAILED:'请求执行失败', INPUT_REJECTED:'输入未通过校验', BUSY:'查询线程繁忙',
+      INTERRUPTED:'查询被中断', SOURCE_UNAVAILABLE:'无法访问配置目录'
+    } : {
+      NO_SEARCH:'No search ran', NO_MATCH:'No matches', HIT_NOT_READ:'No matching file was selected for reading',
+      EMPTY_READ:'No readable text', EMPTY_MODEL_RESPONSE:'The model returned no content',
+      INVALID_JSON:'The model reply is not a JSON object', INVALID_ANSWER:'Missing or invalid answer field',
+      EMPTY_ANSWER:'The answer was empty', RESPONSE_TOO_LONG:'The reply exceeds 4,000 characters',
+      ANSWER_TOO_LONG:'The answer exceeds 1,000 characters', UNSAFE_ANSWER:'Sensitive content or links detected',
+      INVALID_FORMAT:'Line breaks, control characters or color codes detected', INVALID_SOURCES:'Missing or invalid source list',
+      EMPTY_SOURCES:'The source list was empty', UNREAD_SOURCE:'The answer cited an unread file',
+      SOURCE_REVOKED:'A previously read file is no longer available', INCOMPLETE_BLOCK:'Incomplete configuration block',
+      READ_BUDGET:'Read budget exhausted', TOOL_LIMIT:'Tool call limit reached', ROUND_LIMIT:'Model round limit reached',
+      TIMEOUT:'Query timed out', TOOL_DENIED:'Tool not allowed', ACTION_DENIED:'Action not allowed',
+      INVALID_ARGUMENTS:'Invalid tool arguments', INVALID_TOOL_CALL:'Malformed tool call', SOURCE_DENIED:'File access denied',
+      REQUEST_FAILED:'Request failed', INPUT_REJECTED:'Input validation failed', BUSY:'Query workers are busy',
+      INTERRUPTED:'Query interrupted', SOURCE_UNAVAILABLE:'Configuration directory unavailable'
+    };
+    if (reasons[detail]) detail += ' · ' + reasons[detail];
+  }
+  if (data.stage === 'tool_rejected' && d.status === 'INVALID_ARGUMENTS' && d.arguments != null) {
+    detail += ' · ' + d.tool + ' · ' + (zh ? '请检查 ' : 'Check ') + d.field
+      + '\n' + (zh ? '调用参数：' : 'Arguments: ')
+      + (d.arguments === '[redacted]' ? (zh ? '含敏感内容，已隐藏' : 'Sensitive content hidden') : d.arguments);
+    if (d.hint) detail += '\n' + (zh ? '修正建议：' : 'Hint: ') + d.hint;
+    if (d.retryable === true) detail += '\n' + (zh ? '已反馈给模型，等待修正' : 'Sent to the model for correction');
+    if (d.retryable === false) detail += '\n' + (zh ? '本次查询不再重试' : 'No further retries for this query');
+  }
+  if (data.stage === 'tool_call') detail = d.tool + ' ' + JSON.stringify(d.arguments || {});
+  if (data.stage === 'agent_round') detail = d.round;
+  if (data.stage === 'retrieval_finished') {
+    detail = (zh ? d.documents + ' 篇文档' : d.documents + ' documents') + ' · ' + d.milliseconds + ' ms';
+  }
+  if (data.stage === 'assessment_finished' && d.status === 'OK') {
+    detail = d.answerable ? (zh ? '证据足够' : 'Evidence is sufficient') : (zh ? '证据不足' : 'Evidence is insufficient');
+  }
+  log.appendChild(el('div', { class:'trace', text:detail ? title + ' · ' + detail : title }));
+}
+
+const agentPageSize = 10;
+let agentPage = 0;
+
+function renderAgentFiles() {
+  const list = document.getElementById('agentFilesList');
+  list.replaceChildren();
+  const available = Array.isArray(agentAllowedPaths);
+  document.getElementById('agentFileAdd').disabled = !available || agentFilesSaving;
+  if (!available || !agentAllowedPaths.length) {
+    const message = available ? UI.agentFilesEmpty : agentAllowedPaths === null ? UI.agentFilesUnavailable : UI.loading;
+    list.appendChild(el('p', { class:'sub', text:t(message) }));
+    return;
+  }
+  const total = agentAllowedPaths.length;
+  const pages = Math.ceil(total / agentPageSize);
+  agentPage = Math.max(0, Math.min(agentPage, pages - 1));
+  const start = agentPage * agentPageSize;
+  agentAllowedPaths.slice(start, start + agentPageSize).forEach(path => {
+    const remove = el('button', { class:'btn ghost', type:'button', text:t(UI.agentFileRemove) });
+    remove.disabled = agentFilesSaving;
+    remove.onclick = () => updateAgentFile(path, false);
+    list.appendChild(el('div', { class:'fl-row' }, [el('span', { class:'agent-file-path', text:path }), remove]));
+  });
+  if (pages <= 1) return;
+  const zh = LANG === 'zh_CN';
+  const go = page => {
+    agentPage = page;
+    renderAgentFiles();
+    list.scrollIntoView({ block:'nearest' });
+  };
+  const prev = el('button', { class:'btn ghost', type:'button', text:zh ? '上一页' : 'Previous' });
+  const next = el('button', { class:'btn ghost', type:'button', text:zh ? '下一页' : 'Next' });
+  prev.disabled = agentPage === 0;
+  next.disabled = agentPage === pages - 1;
+  prev.onclick = () => go(agentPage - 1);
+  next.onclick = () => go(agentPage + 1);
+  const jump = el('select', { 'aria-label':zh ? '白名单页码' : 'Allowlist page' });
+  for (let i = 0; i < pages; i++) jump.appendChild(el('option', { text:(i + 1) + ' / ' + pages }));
+  jump.selectedIndex = agentPage;
+  jump.onchange = () => go(jump.selectedIndex);
+  const count = el('span', { class:'sub', text:zh ? '共 ' + total + ' 条' : total + ' files' });
+  list.appendChild(el('div', { class:'agent-pager' }, [prev, jump, next, count]));
+}
+
+function addAgentFile(event) {
+  event.preventDefault();
+  const input = document.getElementById('agentFilePath');
+  const path = input.value.trim();
+  if (path) updateAgentFile(path, true).then(saved => { if (saved && input.value.trim() === path) input.value = ''; });
+  return false;
+}
+
+async function updateAgentFile(path, allowed, directory = false) {
+  if (agentFilesSaving) return false;
+  agentFilesSaving = true;
+  renderAgentFiles();
+  document.querySelectorAll('.agent-file-checkbox').forEach(checkbox => { checkbox.disabled = true; });
+  showToast('agentFilesToast', t(UI.saving), true);
+  try {
+    const response = await fetch('/api/files/rag-agent', {
+      method:'POST', headers:{ 'Content-Type':'application/json' },
+      body:JSON.stringify({ path, allowed, directory })
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || t(UI.unknownErr));
+    if (Array.isArray(result.agentAllowedPaths)) agentAllowedPaths = result.agentAllowedPaths;
+    if (allowed && !directory && Array.isArray(agentAllowedPaths)) {
+      const index = agentAllowedPaths.indexOf(path);
+      if (index >= 0) agentPage = Math.floor(index / agentPageSize);
+    }
+    await loadDir(curDir);
+    showToast('agentFilesToast', t(UI.fileSaved), true);
+    return true;
+  } catch (error) {
+    showToast('agentFilesToast', t(UI.saveFail) + error.message, false);
+    return false;
+  } finally {
+    agentFilesSaving = false;
+    renderAgentFiles();
+    document.querySelectorAll('.agent-file-checkbox').forEach(checkbox => {
+      if (checkbox.dataset.agentFolder === 'true') {
+        checkbox.checked = checkbox.defaultChecked;
+        checkbox.indeterminate = checkbox.dataset.agentPartial === 'true';
+      } else {
+        checkbox.checked = Array.isArray(agentAllowedPaths) && agentAllowedPaths.includes(checkbox.dataset.agentFile);
+      }
+      checkbox.disabled = checkbox.dataset.agentEligible !== 'true';
+    });
+  }
+}
 let curFile = null;
 
 function fmtSize(n) {
@@ -1234,6 +1612,8 @@ function fmtSize(n) {
 
 function renderFileList(data) {
   curDir = data.path || '';
+  agentAllowedPaths = Array.isArray(data.agentAllowedPaths) ? data.agentAllowedPaths : null;
+  renderAgentFiles();
   document.getElementById('fbPath').textContent = 'plugins/' + (curDir ? curDir + '/' : '');
   document.getElementById('filesUpBtn').style.visibility = curDir ? 'visible' : 'hidden';
   const list = document.getElementById('fileList');
@@ -1247,23 +1627,39 @@ function renderFileList(data) {
       el('span', { text: en.dir ? '📁' : '📄' }),
       el('span', { text: en.name })
     ]);
-    if (en.dir) {
-      row.onclick = () => loadDir(en.path);
-    } else {
-      row.appendChild(el('span', { class:'fl-size', text: fmtSize(en.size) }));
-      row.onclick = () => openFile(en.path);
+    row.onclick = en.dir ? () => loadDir(en.path) : () => openFile(en.path);
+    row.appendChild(el('span', { class:'fl-size', text:en.dir ? '' : fmtSize(en.size) }));
+    if (en.agentEligible || (en.dir && en.agentEligible === false)) {
+      const checkbox = el('input', { class:'agent-file-checkbox', type:'checkbox', 'data-agent-file':en.path,
+        'data-agent-folder':en.dir, 'data-agent-partial':!!en.agentPartial, 'data-agent-eligible':en.agentEligible });
+      checkbox.defaultChecked = checkbox.checked = !!en.agentAllowed;
+      checkbox.indeterminate = !!en.agentPartial;
+      checkbox.disabled = agentFilesSaving || !en.agentEligible;
+      const title = t(en.dir ? UI.agentFolderAllowed : UI.agentFileAllowed);
+      const label = el('label', {}, [checkbox, el('span', { text:' ' + title })]);
+      label.onclick = event => event.stopPropagation();
+      checkbox.onchange = () => updateAgentFile(en.path, checkbox.checked, en.dir);
+      row.appendChild(label);
+    } else if (en.agentEligible === false && /\.ya?ml$/i.test(en.name)) {
+      row.appendChild(el('span', { class:'sub', text:t(UI.agentFileIneligible) }));
     }
     list.appendChild(row);
   });
 }
 
 async function loadDir(path) {
+  const request = ++fileListRequest;
   try {
     const r = await fetch('/api/files/list?path=' + encodeURIComponent(path || ''));
     const d = await r.json();
-    if (d.ok === false) { alert(t(UI.loadFail) + (d.error || '')); return; }
+    if (request !== fileListRequest) return;
+    if (!r.ok || d.ok === false) throw new Error(d.error || t(UI.unknownErr));
     renderFileList(d);
-  } catch (e) { alert(t(UI.loadFail) + e); }
+  } catch (e) {
+    if (request !== fileListRequest) return;
+    if (agentAllowedPaths === undefined) { agentAllowedPaths = null; renderAgentFiles(); }
+    alert(t(UI.loadFail) + e);
+  }
 }
 
 function upDir() {
@@ -1412,22 +1808,29 @@ async function ragLoadCases() {
   } catch (error) { showToast('ragToast', t(UI.loadFail) + error, false); }
 }
 
+function localize(node, key, prefix = '') {
+  node.dataset.ui = key;
+  node.dataset.prefix = prefix;
+  node.textContent = prefix + t(UI[key]);
+  return node;
+}
+
 function ragRenderCases(cases) {
   const root = document.getElementById('ragCases'); root.innerHTML = '';
   if (!cases.length) { root.textContent = t(UI.ragEmpty); return; }
   cases.forEach(item => {
     const row = document.createElement('div'); row.className = 'rag-row';
     row.innerHTML = '<div class="rag-row-head"><strong></strong><span class="rag-meta"></span></div>';
-    row.querySelector('strong').textContent = item.id + ' · ' + item.behavior;
-    row.querySelector('.rag-meta').textContent = item.enabled ? t(UI.ragEnabled) : 'Disabled';
+    localize(row.querySelector('strong'), item.behavior === 'REFUSE' ? 'ragShouldRefuse' : 'ragShouldAnswer', item.id + ' · ');
+    localize(row.querySelector('.rag-meta'), item.enabled ? 'ragEnabled' : 'ragDisabled');
     const fields = ragFields(item, null);
     row.appendChild(fields);
     const actions = el('div', { class:'rag-row-head' });
-    const save = el('button', { class:'btn ghost', type:'button', text:t(UI.ragSave) });
+    const save = localize(el('button', { class:'btn ghost', type:'button' }), 'ragSave');
     save.onclick = () => ragSaveCase(ragCollect(fields, item));
-    const toggle = el('button', { class:'btn ghost', type:'button', text:item.enabled ? 'Disable' : 'Enable' });
+    const toggle = localize(el('button', { class:'btn ghost', type:'button' }), item.enabled ? 'ragDisable' : 'ragEnable');
     toggle.onclick = () => ragSaveCase(ragCollect(fields, item, !item.enabled));
-    const del = el('button', { class:'btn ghost', type:'button', text:t(UI.ragDelete) });
+    const del = localize(el('button', { class:'btn ghost', type:'button' }), 'ragDelete');
     del.onclick = () => ragDelete(item.id);
     actions.append(save, toggle, del); row.appendChild(actions); root.appendChild(row);
   });
@@ -1436,13 +1839,17 @@ function ragRenderCases(cases) {
 function ragFields(item, fingerprint) {
   const box = el('div', { class:'rag-fields' });
   const question = el('textarea'); question.placeholder = t(UI.ragQuestion); question.value = item.question || '';
-  const behavior = el('select'); ['ANSWER','REFUSE'].forEach(v => behavior.appendChild(el('option',{value:v,text:v}))); behavior.value = item.behavior || 'ANSWER';
+  const behavior = el('select');
+  behavior.append(localize(el('option',{value:'ANSWER'}), 'ragShouldAnswer'), localize(el('option',{value:'REFUSE'}), 'ragShouldRefuse'));
+  behavior.value = item.behavior || 'ANSWER';
   const answer = el('textarea'); answer.placeholder = t(UI.ragAnswer); answer.value = item.answer || '';
   const ids = el('input',{type:'text'}); ids.placeholder = t(UI.ragIds); ids.value = (item.knowledgeIds || []).join(', ');
   behavior.onchange = () => { const refuse = behavior.value === 'REFUSE'; answer.disabled = refuse; ids.disabled = refuse; if (refuse) { answer.value = ''; ids.value = ''; } };
   behavior.onchange();
-  box.append(el('label',{text:t(UI.ragQuestion)}), question, el('label',{text:t(UI.ragBehavior)}), behavior,
-    el('label',{text:t(UI.ragAnswer)}), answer, el('label',{text:t(UI.ragIds)}), ids);
+  for (const [field, key] of [[question,'ragQuestion'], [behavior,'ragBehavior'], [answer,'ragAnswer'], [ids,'ragIds']]) {
+    if (field !== behavior) field.dataset.uiPlaceholder = key;
+    box.append(localize(el('label'), key), field);
+  }
   box._fields = { question, behavior, answer, ids, fingerprint };
   return box;
 }
@@ -1459,7 +1866,7 @@ function ragNewCase() {
   const row = { enabled:true, question:'', behavior:'ANSWER', answer:'', knowledgeIds:[], sourceLogFingerprint:'manual_'+crypto.randomUUID().replace(/-/g,'') };
   const box = ragFields(row, row.sourceLogFingerprint);
   const card = el('div',{class:'rag-row'}); card.appendChild(box);
-  const save = el('button',{class:'btn',type:'button',text:t(UI.ragSave)});
+  const save = localize(el('button',{class:'btn',type:'button'}), 'ragSave');
   save.onclick = async () => { await ragSaveCase(ragCollect(box,row)); };
   card.appendChild(save); document.getElementById('ragCases').prepend(card);
 }
@@ -1520,7 +1927,7 @@ async function ragMigrateSelected() {
     const r=await fetch('/api/rag-dataset/migrate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items})}); const d=await r.json();
     if(!r.ok) throw new Error(d.error); const failures=(d.results||[]).filter(x=>!x.ok).length;
     (d.results||[]).filter(x=>x.ok).forEach(x=>ragSelected.delete(x.sourceLogFingerprint));
-    showToast('ragToast','Saved '+d.savedCount+'; failed '+failures,failures===0);
+    showToast('ragToast',t(UI.ragSummary).replace('{saved}', d.savedCount).replace('{failed}', failures),failures===0);
     await ragLoadCases(); await ragLoadLogs(ragLogPage);
   } catch(e) { showToast('ragToast',t(UI.saveFail)+e,false); }
 }

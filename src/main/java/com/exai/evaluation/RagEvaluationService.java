@@ -109,7 +109,7 @@ public final class RagEvaluationService {
                 if (item.getExpectedBehavior() == ExpectedBehavior.ANSWER
                         && !knownIds.containsAll(item.getExpectedKnowledgeIds())) {
                     detail.put("status", "INVALID_CASE");
-                    detail.put("reason", "预期知识 ID 不存在");
+                    detail.put("reason", Lang.text("预期知识 ID 不存在", "Expected knowledge ID not found"));
                     invalid++;
                     details.add(detail);
                     completed++;
@@ -273,7 +273,7 @@ public final class RagEvaluationService {
 
     private static JudgeResult judge(EvaluationCase item, RagResult result) {
         if (result.getAnswer().getStatus() != RagStatus.ANSWERED) {
-            return JudgeResult.invalid("RAG 未生成有效答案");
+            return JudgeResult.invalid(Lang.text("RAG 未生成有效答案", "RAG did not produce a valid answer"));
         }
         JsonObject payload = new JsonObject();
         payload.addProperty("question", item.getQuestion());

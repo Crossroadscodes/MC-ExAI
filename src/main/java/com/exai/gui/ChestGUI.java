@@ -25,7 +25,7 @@ public class ChestGUI {
     public static final int SLOT_RAG_DATASET = 43;
 
     public static String getGUI_TITLE() {
-        return Config.config.getString("gui.title", Lang.get("gui.default-title", Config.assistantName));
+        return Config.guiTitle();
     }
 
     public static void open(Player player) {

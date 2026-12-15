@@ -1,5 +1,7 @@
 package com.exai.manager;
 
+import com.exai.i18n.Lang;
+
 import com.exai.ExAI;
 import net.md_5.bungee.api.chat.BaseComponent;
 import org.bukkit.Bukkit;
@@ -93,7 +95,7 @@ public final class PluginHelpProbe {
             return best;
         }
         ExAI.getInstance().getLogger().info(
-                "[help] 未能从命令抓到 " + plugin.getName() + " 的输出，已回退 plugin.yml 元数据；尝试过: " + candidates);
+                Lang.text("[help] 未能从命令抓到 ", "[help] No command output for ") + plugin.getName() + Lang.text(" 的输出，已回退 plugin.yml 元数据；尝试过: ", ". Using plugin.yml metadata. Tried: ") + candidates);
         return fromDescription(plugin);
     }
 

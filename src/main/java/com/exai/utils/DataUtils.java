@@ -2,6 +2,7 @@ package com.exai.utils;
 
 import com.exai.ExAI;
 import com.exai.data.DataContainer;
+import com.exai.entity.AnswerMethod;
 import com.exai.entity.KnowledgeEntry;
 import com.exai.entity.LogEntry;
 import com.exai.entity.PendingReward;
@@ -89,10 +90,23 @@ public class DataUtils {
     public static void insertLog(String playerName, String playerInput, String aiResponse,
                                  String documentId, String source, RagStatus ragStatus, String rawContext,
                                  String retrievalQuestion) {
+        insertLog(playerName, playerInput, aiResponse, documentId, source, ragStatus, rawContext,
+                retrievalQuestion, AnswerMethod.UNKNOWN);
+    }
+
+    public static void insertLog(String playerName, String playerInput, String aiResponse,
+                                 String documentId, String source, RagStatus ragStatus, String rawContext,
+                                 String retrievalQuestion, AnswerMethod answerMethod) {
         if (DataContainer.storage != null) {
             DataContainer.storage.insertLog(playerName, playerInput, aiResponse, documentId, source, ragStatus,
-                    rawContext, retrievalQuestion);
+                    rawContext, retrievalQuestion, answerMethod);
         }
+    }
+
+    public static void insertLogAsync(String playerName, String playerInput, String aiResponse,
+                                      String documentId, String source, AnswerMethod answerMethod, RagStatus ragStatus) {
+        Bukkit.getScheduler().runTaskAsynchronously(ExAI.getInstance(),
+                () -> insertLog(playerName, playerInput, aiResponse, documentId, source, ragStatus, "", "", answerMethod));
     }
 
     public static void insertLogAsync(String playerName, String playerInput, String aiResponse,

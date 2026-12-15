@@ -1,5 +1,7 @@
 package com.exai.manager;
 
+import com.exai.i18n.Lang;
+
 import com.exai.ExAI;
 import com.exai.config.Config;
 import com.exai.data.DataContainer;
@@ -37,9 +39,9 @@ public class KnowledgeFileManager {
                 dir.mkdirs();
             }
             if (legacy.renameTo(current)) {
-                ExAI.getInstance().getLogger().info("已迁移 knowledge.yml -> knowledge/knowledge.yml");
+                ExAI.getInstance().getLogger().info(Lang.text("已迁移 knowledge.yml -> knowledge/knowledge.yml", "Migrated knowledge.yml to knowledge/knowledge.yml"));
             } else {
-                ExAI.getInstance().getLogger().warning("迁移 knowledge.yml 到 knowledge/ 目录失败，请手动移动");
+                ExAI.getInstance().getLogger().warning(Lang.text("迁移 knowledge.yml 到 knowledge/ 目录失败，请手动移动", "Unable to migrate knowledge.yml. Move it into knowledge/ manually."));
             }
         }
     }

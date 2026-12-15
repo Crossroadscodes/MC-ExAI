@@ -1,6 +1,12 @@
 package com.exai.web;
 
 import com.exai.web.tool.ToolContext;
+import com.exai.config.Config;
+import com.exai.entity.Answer;
+import com.exai.entity.PlayerQuestion;
+import com.exai.generators.AnswerGenerator;
+import com.exai.service.LLMService;
+import com.exai.service.QuestionTrace;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.Headers;
@@ -33,11 +39,13 @@ public class WebServerToolApiTest {
     @After public void restoreStore() { WebAiSessionStore.useDirectory(null); }
     private static String token;
     private static final String[] PATHS = {
-            "/api/tools", "/api/tools/execute", "/api/tools/confirm", "/api/tools/cancel", "/api/cli/session/delete"
+            "/api/tools", "/api/tools/execute", "/api/tools/confirm", "/api/tools/cancel", "/api/cli/session/delete",
+            "/api/files/rag-agent", "/api/files/player-question-test"
     };
     private static final HttpHandler[] HANDLERS = {
             WebServer::handleTools, WebServer::handleToolExecute,
-            WebServer::handleToolConfirm, WebServer::handleToolCancel, WebServer::handleCliSessionDelete
+            WebServer::handleToolConfirm, WebServer::handleToolCancel, WebServer::handleCliSessionDelete,
+            WebServer::handleRagAgentPath, WebServer::handlePlayerQuestionTest
     };
 
     @BeforeClass
@@ -81,7 +89,7 @@ public class WebServerToolApiTest {
         assertEquals(PluginConfigTool.toolSchemas(), result.getAsJsonArray("tools"));
         assertEquals(PluginConfigTool.toolNames().size(), result.getAsJsonArray("tools").size());
         result.getAsJsonArray("tools").remove(0);
-        assertEquals(7, assertResponse(call(0, "GET", ""), 200).getAsJsonArray("tools").size());
+        assertEquals(PluginConfigTool.toolSchemas(), assertResponse(call(0, "GET", ""), 200).getAsJsonArray("tools"));
     }
 
     @Test
@@ -104,6 +112,60 @@ public class WebServerToolApiTest {
         }
     }
 
+    @Test public void ragAllowlistRejectsDirectoriesTraversalAndNonBooleanUpdates() throws Exception {
+        for (String body : new String[]{"{\"path\":\"Example\",\"allowed\":true}",
+                "{\"path\":\"Example/../config.yml\",\"allowed\":true}",
+                "{\"path\":\"Example/*.yml\",\"allowed\":true}",
+                "{\"path\":\"Example/config.yml\",\"allowed\":true}",
+                "{\"path\":\"Example/CONFIG.YAML\",\"allowed\":true}",
+                "{\"path\":\"Example/../Other\",\"allowed\":true,\"directory\":true}",
+                "{\"path\":\"Example\",\"allowed\":true,\"directory\":\"true\"}",
+                "{\"path\":\"Example/config.yml\",\"allowed\":\"true\"}"}) {
+            assertResponse(call(5, "POST", body), 400);
+        }
+    }
+
+    @Test public void playerQuestionTestAcceptsOnlyAQuestionAndStreamsTraceBeforeAnswer() throws Exception {
+        for (String body : new String[]{"{}", "{\"question\":42}", "{\"question\":\"  \"}",
+                "{\"question\":\"如何回城？\",\"cmd\":\"stop\"}"}) {
+            assertResponse(call(6, "POST", body), 400);
+        }
+        LLMService previousModel = Config.llm;
+        AnswerGenerator previousGenerator = Config.generator;
+        try {
+            Config.llm = new LLMService("test-key", "http://unused", "test", 0) {
+                @Override public String complete(String prompt, double temperature, int maxTokens) {
+                    return "{\"isQuestion\":true}";
+                }
+            };
+            Config.generator = new AnswerGenerator(Config.llm) {
+                @Override public Answer generateTracedAnswer(PlayerQuestion question, Boolean format, QuestionTrace trace) {
+                    assertEquals("如何回城？", question.getQuestion());
+                    assertFalse(format);
+                    trace.event("agent_started");
+                    trace.event("tool_call", "tool", "search_config");
+                    Answer answer = new Answer();
+                    answer.setAnswer("使用回城功能。");
+                    return answer;
+                }
+            };
+            Exchange result = call(6, "POST", "{\"question\":\"如何回城？\"}");
+            assertEquals(200, result.status);
+            assertTrue(result.closed);
+            assertEquals("text/event-stream; charset=utf-8", result.responseHeaders.getFirst("Content-Type"));
+            String body = new String(result.output.toByteArray(), StandardCharsets.UTF_8);
+            assertTrue(body.contains("event: trace\n"));
+            assertTrue(body.contains("\"stage\":\"classification_finished\""));
+            assertTrue(body.contains("\"stage\":\"tool_call\""));
+            assertTrue(body.indexOf("event: answer\n") > body.indexOf("search_config"));
+            assertFalse(body.contains("tool_calls"));
+            assertTrue(WebAiSessionStore.listSessions().isEmpty());
+        } finally {
+            Config.llm = previousModel;
+            Config.generator = previousGenerator;
+        }
+    }
+
     @Test
     public void executionValidatesFieldTypesWithoutEchoingInput() throws Exception {
         for (String body : new String[]{"{}", "{\"name\":null}", "{\"name\":42}",
@@ -121,13 +183,13 @@ public class WebServerToolApiTest {
 
     @Test
     public void unknownToolAndMissingToolArgumentsAreBusinessFailures() throws Exception {
-        JsonObject unknown = assertResponse(call(1, "POST", "{\"name\":\"does_not_exist\",\"arguments\":{}}"), 200);
+        JsonObject unknown = assertResponse(call(1, "POST", "{\"name\":\"search_plugins\",\"arguments\":{}}"), 200);
         assertEquals("TOOL_NOT_FOUND", unknown.get("error_code").getAsString());
         assertFalse(unknown.has("result"));
-        JsonObject missing = assertResponse(call(1, "POST", "{\"name\":\"get_yaml_value\"}"), 200);
+        JsonObject missing = assertResponse(call(1, "POST", "{\"name\":\"search_config\"}"), 200);
         assertEquals("INVALID_ARGUMENT", missing.get("error_code").getAsString());
         assertFalse(missing.get("retryable").getAsBoolean());
-        JsonObject explicit = assertResponse(call(1, "POST", "{\"name\":\"get_yaml_value\",\"arguments\":{}}"), 200);
+        JsonObject explicit = assertResponse(call(1, "POST", "{\"name\":\"search_config\",\"arguments\":{}}"), 200);
         assertEquals(explicit, missing);
     }
 

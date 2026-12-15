@@ -80,7 +80,7 @@ final class ToolDebugLog {
                 String key = entry.getKey();
                 JsonElement value = entry.getValue();
                 if ("action".equals(key) && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
-                        && value.getAsString().matches("search|read_lines|get_value")) {
+                        && value.getAsString().matches("list_files|search|read_lines|get_value")) {
                     safe.add(key, value.deepCopy());
                 } else if ("file".equals(key) || "path".equals(key) || "plugin".equals(key) || "directory".equals(key)) {
                     if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
@@ -239,6 +239,9 @@ final class ToolDebugLog {
                 JsonElement pause = result.get("pause_reason");
                 if (pause != null && pause.isJsonPrimitive() && pause.getAsJsonPrimitive().isString()
                         && pause.getAsString().matches("exhausted|result_limit|file_budget|byte_budget")) event.add("pause_reason", pause);
+                JsonElement backend = result.get("search_backend");
+                if (backend != null && backend.isJsonPrimitive() && backend.getAsJsonPrimitive().isString()
+                        && backend.getAsString().matches("java|ripgrep_prefilter")) event.add("search_backend", backend);
                 for (String key : new String[]{"scan_complete", "results_complete", "complete"}) {
                     JsonElement value = result.get(key);
                     if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()) event.add(key, value);
